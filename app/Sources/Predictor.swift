@@ -367,11 +367,9 @@ final class Predictor {
     private func schedulePrefetch(style: String) {
         cancelPrefetch()
         guard enabled, !Predictor.paused, style != "off", !ghost.isEmpty else { return }
-        let piece = firstWord(ghost)
-        guard !piece.isEmpty else { return }
-        let rest = ghost.dropFirst(piece.count)
-        let inserted = Pref.d.bool(forKey: Pref.spaceAfterWord) && (rest.isEmpty || rest.first == " ") ? piece + " " : piece
-        let nextText = ghostFor + inserted
+        // Prefetch the continuation after accepting the full shown suggestion (hit by Accept All or after tabbing through all words).
+        let addSpace = Pref.d.bool(forKey: Pref.spaceAfterWord) && ghost.last.map({ !$0.isWhitespace && !$0.isNewline }) == true
+        let nextText = ghostFor + ghost + (addSpace ? " " : "")
         guard cache.get(style: style, text: nextText) == nil else { return }
         let mySeq = seq
         let work = DispatchWorkItem { [weak self] in

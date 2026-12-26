@@ -113,10 +113,8 @@ final class DiagnosticsModel: ObservableObject {
             statusTimestamp = ""
             return
         }
-        if let v = obj["accessibility"] as? Bool { axTrusted = v }
+        // Keep live permission checks authoritative; only read keyTap state and timestamp from status.json.
         keyTapRunning = obj["keyTap"] as? Bool
-        if let v = obj["listenAccess"] as? Bool { listenAccess = v }
-        if let v = obj["postAccess"] as? Bool { postAccess = v }
         statusTimestamp = obj["t"] as? String ?? ""
     }
 

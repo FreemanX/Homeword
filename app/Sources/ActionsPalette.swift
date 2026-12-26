@@ -91,6 +91,7 @@ private struct ActionsPaletteView: View {
         }
         .padding(8)
         .frame(width: 280)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -160,6 +161,7 @@ final class ActionsPalette: NSObject, NSWindowDelegate {
         }
         model.selected = 0
         model.hovered = nil
+        NSApp.activate()
         place(near: nil)
         installKeyMonitor()
     }
@@ -221,7 +223,7 @@ final class ActionsPalette: NSObject, NSWindowDelegate {
     private func place(near rect: CGRect?) {
         if let v = panel.contentView {
             let size = v.fittingSize
-            panel.setContentSize(size)
+            panel.setFrame(NSRect(origin: panel.frame.origin, size: size), display: true)
         }
         let size = panel.frame.size
         var origin: CGPoint
@@ -237,7 +239,7 @@ final class ActionsPalette: NSObject, NSWindowDelegate {
             origin.x = min(max(origin.x, vf.minX + 8), vf.maxX - size.width - 8)
             origin.y = min(max(origin.y, vf.minY + 8), vf.maxY - size.height - 8)
         }
-        panel.setFrameOrigin(origin)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
         panel.makeKeyAndOrderFront(nil)
     }
 }

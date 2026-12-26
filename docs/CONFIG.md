@@ -101,8 +101,8 @@ greedy, `top_p`/`seed` → `topP`/`seed`, `response_format` → `schema`, `tool_
 | `proofreadMaxInputTokens` | 2500 | the longest paragraph `/proofread` accepts (estimated tokens); a text is proofread one paragraph per request | also capped to fit this Mac's window (4096 or 8192 tokens, from predictd): prefix + input + an answer of up to 1.6 times the input; with 4096 the cap is about 1,450 |
 | `proofreadGuardrails` | permissive | the proofreading profiles' guardrails | `default` refuses more texts and is ~100 ms slower |
 
-The proofreading prompts (instructions and examples per mode) are in `ghost/proofread.json`. Every prompt (each writing
-style, proofread, rewrite; instructions and examples) can be overridden per user without touching the repo: `userPrompts` above,
+The proofreading prompts (instructions and examples per mode: `fix`, `rewrite`, `concise`, `formal`, `friendly`) are in `ghost/proofread.json`. Every prompt (each writing
+style and proofreading mode; instructions and examples) can be overridden per user without touching the repo: `userPrompts` above,
 edited in Homeword's Prompts tab or through `POST /prompts`.
 
 ## ghost/styles.json (policy)
@@ -156,7 +156,7 @@ per port: started while another answers on its port, it exits at once with statu
 |---|---|---|
 | pi | env `GHOST_PORT`, `GHOST_APP`, `PRED_CLI` | 47321, `coding agent prompt`, the repo's `bin/pred` |
 | Claude Code | constants `URL`, `APP` at the top of `hooks/register.ts` | `http://127.0.0.1:47321/predict`, `coding agent prompt` |
-| Homeword (Mac app) | Settings window (UserDefaults domain `dev.homeword.app`): suggestions, pop-up position, minimum characters, Chrome-based browsers, proofreading and its shortcuts, a writing style per app; the built-in style tables in `app/Sources/Styles.swift`; words to suggest and ports in the user files above | see [app/README.md](../app/README.md) |
+| Homeword (Mac app) | Settings window (UserDefaults domain `dev.homeword.app`): Launch at Login, suggestions, accept-word/accept-all keys, pop-up position and size, minimum characters, Chrome-based browsers, proofreading and shortcuts (including writing actions palette and toggle suggestions), a writing style per app and per website (`hostStyles`); the built-in style tables in `app/Sources/Styles.swift`; words to suggest, writing languages and ports in the user files above | see [app/README.md](../app/README.md) |
 
 All three send at most the last 2000 characters; the policy trims further to `textBudget`.
 

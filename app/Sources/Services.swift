@@ -215,7 +215,7 @@ final class Services {
     }
 
     /// Ask the engine how it is; start it if it is down (unless the user stopped it).
-    func check(autostart: Bool = true) {
+    func check(autostart: Bool = true, done: (() -> Void)? = nil) {
         port = EngineConfig.port
         get("/health", timeout: 2) { r, _ in
             let ok = Services.isEngine(r)
@@ -228,6 +228,7 @@ final class Services {
                 if autostart { self.start() }
             }
             self.onChange?()
+            done?()
         }
     }
 

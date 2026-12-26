@@ -918,11 +918,18 @@ final class EngineModel: ObservableObject {
 
     func refresh() {
         let s = Services.shared
-        if s.state != .starting && s.state != .stopping { s.check(autostart: false) }
         state = s.state
         stoppedByUser = s.stoppedByUser
         ax = AX.trusted(prompt: false)
-        s.checkAPI { up, window in
+        if s.state != .starting && s.state != .stopping {
+            s.check(autostart: false) { [weak self] in
+                guard let self else { return }
+                self.state = s.state
+                self.stoppedByUser = s.stoppedByUser
+            }
+        }
+        s.checkAPI { [weak self] up, window in
+            guard let self else { return }
             self.apiUp = up
             if window > 0 { self.contextWindow = window }
             if let v = s.modelVariant { self.modelVariant = v }

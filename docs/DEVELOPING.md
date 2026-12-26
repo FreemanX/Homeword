@@ -20,7 +20,7 @@ predictd.swift  predictd.json   mechanism: the model host (profiles, sessions, g
 build.sh                        swiftc -O -> ./predictd and ./ghostd (git-ignored)
 ghost/                          policies (Swift) -> ./ghostd: typing prediction, proofreading, their HTTP server (127.0.0.1:47321)
   Policy.swift                    typing: profiles per writing style, trim, generate, assemble, warm
-  Proofread.swift                 proofreading: fix or rewrite a text, paragraph by paragraph, word diff
+  Proofread.swift                 proofreading: fix, rewrite, concise, formal or friendly, paragraph by paragraph with progress callbacks, word diff
   Prompts.swift                   the user's prompts, their history and benchmark results (outside the repo)
   Evaluate.swift                  scoring and per-style benchmarks (POST /bench, run.py --styles)
   Predictd.swift                  predictd client (unix socket), starts predictd
@@ -103,13 +103,13 @@ curl -s 127.0.0.1:47321/predict -d '{"app":"chat","text":"See you tomor","stream
 | Extension point | `ctx.ui.setEditorComponent`: a `CustomEditor` subclass replaces the prompt editor | a mod: `prompt.edit` hook sees every edit | none: Accessibility reads the focused field of any app, a session event tap sees every key |
 | Request | `fetch` with an `AbortController` | `$.http.fetch` from a `$.clock.after` timer, so typing is never held up | `URLSession`; the field is re-read before showing, so an answer for stale text is dropped |
 | Drawing | `render()` writes the ghost into the editor's fake cursor cell and the padding after it | `$.prompt.fill` with a dim `virtualText` decoration at the end of the draft | a borderless, non-activating panel below or next to the caret rect (`AXBoundsForRange`) |
-| Keys | `handleInput` sees Tab and → first | Tab and → at the end of the draft never reach a hook: they are bound to two slash commands in keybindings.json | the event tap consumes Tab and Esc while a suggestion shows; accepted words are typed as synthetic key events |
+| Keys | `handleInput` sees Tab and → first | Tab and → at the end of the draft never reach a hook: they are bound to two slash commands in keybindings.json | the event tap consumes configurable accept-word/accept-all keys and Esc while a suggestion shows; accepted words are typed as synthetic key events |
 | Source | [integrations/pi](../integrations/pi/README.md) | [integrations/claude-code](../integrations/claude-code/README.md) | [app](../app/README.md) |
 
 pi and Claude Code send `app: "coding agent prompt"` and no style (general), which is not an example label: the model treats it as
-chat-like prose. Homeword sends a writing style (`context`) picked per app and per web app (`app/Sources/Styles.swift`), warms it
-on app switch (`POST /warm`), uses the proofreading policy (`POST /proofread`) on the selection, edits and benchmarks prompts
-(`/prompts`, `/tokens`, `/bench`, `/history`, `/suite`, `/cases`), sets the words to suggest and the writing languages
+chat-like prose. Homeword sends a writing style (`context`) picked per app and per website (`app/Sources/Styles.swift`), warms it
+on app switch (`POST /warm`), uses the proofreading policy (`POST /proofread/stream`, falling back to `/proofread`) on the selection, edits, tests and benchmarks prompts
+(`/prompts`, `/prompts/test`, `/tokens`, `/bench`, `/history`, `/suite`, `/cases`), sets the words to suggest and the writing languages
 (`/settings`), and logs usage metrics (counts and timings, no text) that `bench/app_metrics.py` summarises. Its interface texts go
 through `L()` and are translated into 17 languages ("Interface languages" in [app/README.md](../app/README.md)). An application
 that knows the text's language can send `language` with `/predict`; otherwise the engine detects it among the user's

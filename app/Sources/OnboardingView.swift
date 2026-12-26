@@ -70,7 +70,8 @@ private final class OnboardingWindowController: NSObject, NSWindowDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let w = self.window, event.window === w else { return event }
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if event.keyCode == UInt16(kVK_Tab) && mods.isEmpty && !self.model.suggestion.isEmpty {
+            if event.keyCode == UInt16(kVK_Tab) && mods.isEmpty && !self.model.suggestion.isEmpty,
+               let editor = w.firstResponder as? NSTextView, editor.string == self.model.sandboxText {
                 self.model.acceptWord()
                 return nil
             }

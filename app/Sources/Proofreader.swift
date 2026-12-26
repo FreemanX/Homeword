@@ -195,7 +195,7 @@ private struct DiffScrollView: NSViewRepresentable {
     }
 }
 
-/// Lightweight NDJSON streaming client for POST /proofread/stream.
+/// Lightweight NDJSON streaming client for POST /proofread/stream (all delegate callbacks run on .main, avoiding state races).
 private final class NDJSONStream: NSObject, URLSessionDataDelegate {
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -217,7 +217,7 @@ private final class NDJSONStream: NSObject, URLSessionDataDelegate {
         }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeout
-        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
         self.session = s
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = "POST"
@@ -243,39 +243,30 @@ private final class NDJSONStream: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard statusCode == 200 else { return }
+        guard !cancelled, statusCode == 200 else { return }
         buffer.append(data)
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = Data(buffer[..<nl])
             buffer.removeSubrange(...nl)
             if !line.isEmpty, let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.cancelled else { return }
-                    self.onEvent(obj)
-                }
+                onEvent(obj)
             }
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if statusCode == 200 && !buffer.isEmpty,
+        if !cancelled, statusCode == 200, !buffer.isEmpty,
            let obj = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any] {
             buffer.removeAll()
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.cancelled else { return }
-                self.onEvent(obj)
-            }
+            onEvent(obj)
         }
         let code = statusCode
         let wasCancelled = cancelled || (error as NSError?)?.code == NSURLErrorCancelled
         let errMsg = wasCancelled ? "cancelled" : error?.localizedDescription
         session.finishTasksAndInvalidate()
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.session = nil
-            self.task = nil
-            self.onFinish(code, errMsg)
-        }
+        self.session = nil
+        self.task = nil
+        onFinish(code, errMsg)
     }
 }
 
