@@ -13,15 +13,66 @@ final class SettingsNav: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var nav: SettingsNav
 
+    private struct TabItem: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+    }
+
+    private var tabs: [TabItem] {
+        [
+            TabItem(id: "general", title: L("General"), icon: "gearshape"),
+            TabItem(id: "apps", title: L("Apps"), icon: "square.grid.2x2"),
+            TabItem(id: "prompts", title: L("Prompts"), icon: "text.bubble"),
+            TabItem(id: "stats", title: L("Statistics"), icon: "chart.bar"),
+            TabItem(id: "engine", title: L("Engine"), icon: "cpu"),
+        ]
+    }
+
     var body: some View {
-        TabView(selection: $nav.tab) {
-            GeneralTab().tabItem { Label(L("General"), systemImage: "gearshape") }.tag("general")
-            AppsTab().tabItem { Label(L("Apps"), systemImage: "square.grid.2x2") }.tag("apps")
-            PromptsView().tabItem { Label(L("Prompts"), systemImage: "text.bubble") }.tag("prompts")
-            StatsTab().tabItem { Label(L("Statistics"), systemImage: "chart.bar") }.tag("stats")
-            EngineTab().tabItem { Label(L("Engine"), systemImage: "cpu") }.tag("engine")
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                ForEach(tabs) { item in
+                    let active = nav.tab == item.id
+                    Button {
+                        nav.tab = item.id
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 13, weight: active ? .semibold : .regular))
+                            Text(item.title)
+                                .font(.system(size: 13, weight: active ? .semibold : .regular))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(active ? Color.accentColor : Color.primary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(active ? Color.accentColor.opacity(0.14) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            Divider()
+
+            Group {
+                switch nav.tab {
+                case "apps": AppsTab()
+                case "prompts": PromptsView()
+                case "stats": StatsTab()
+                case "engine": EngineTab()
+                default: GeneralTab()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(12)
         .frame(minWidth: 820, minHeight: 580)
     }
 }
@@ -550,15 +601,17 @@ struct AppsTab: View {
     @StateObject private var websites = WebsitesModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("", selection: $tab.mode) {
+                Picker(selection: $tab.mode) {
                     Text(L("Apps")).tag("apps")
                     Text(L("Websites")).tag("websites")
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 220)
+                .fixedSize()
                 Spacer()
             }
             if tab.mode == "apps" {
@@ -567,7 +620,7 @@ struct AppsTab: View {
                 websitesContent
             }
         }
-        .padding(8)
+        .padding(16)
         .onAppear {
             model.reload()
             websites.reload()
@@ -736,18 +789,22 @@ struct StatsTab: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Picker("", selection: $model.timeframe) {
+                Spacer()
+                Picker(selection: $model.timeframe) {
                     ForEach(StatsModel.Timeframe.allCases, id: \.self) { tf in
                         Text(tf.title).tag(tf)
                     }
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 340)
+                .fixedSize()
                 Spacer()
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
 
             Form {
                 Section(L("Suggestions")) {
@@ -811,7 +868,8 @@ struct StatsTab: View {
                 Button(L("Reset…")) { confirmReset() }
                 Button(L("Refresh")) { model.refresh() }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
         }
         .onAppear { model.refresh() }
     }

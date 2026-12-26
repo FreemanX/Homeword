@@ -302,25 +302,35 @@ struct ProofreadView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Picker("", selection: modeBinding) {
+                Picker(selection: modeBinding) {
                     ForEach(ProofreadModes.all, id: \.id) { m in
                         Text(m.title).tag(m.id)
                     }
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .fixedSize()
                 Spacer(minLength: 4)
                 if model.phase == .working { ProgressView().controlSize(.small) }
-                if model.phase == .result && (model.hasDiffEdits || model.changed) {
-                    Picker("", selection: $model.showResult) {
-                        Text(L("Changes")).tag(false)
-                        Text(L("Result")).tag(true)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
             }
             if model.phase == .result {
-                Text(statusText).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text(statusText).font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    if model.hasDiffEdits || model.changed {
+                        Picker(selection: $model.showResult) {
+                            Text(L("Changes")).tag(false)
+                            Text(L("Result")).tag(true)
+                        } label: {
+                            EmptyView()
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
             }
             switch model.phase {
             case .working:

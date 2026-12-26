@@ -471,7 +471,7 @@ struct PromptsView: View {
             if let e = model.entry {
                 VStack(alignment: .leading, spacing: 0) {
                     promptHeader(e)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 16)
                         .padding(.top, 12)
                         .padding(.bottom, 10)
                     Divider()
@@ -483,10 +483,12 @@ struct PromptsView: View {
                             case .history: historyList()
                             }
                         }
-                        .padding(14)
+                        .padding(16)
                     }
                     .sheet(isPresented: $model.suiteShown) { SuiteSheet(model: model) }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
                 .onAppear {
                     if UserDefaults(suiteName: UserDefaults.argumentDomain)?.string(forKey: "promptsAnchor") == "bench" {
                         model.subtab = .bench
@@ -567,16 +569,18 @@ struct PromptsView: View {
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(!model.dirty || model.draft.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            HStack(alignment: .center) {
-                Picker("", selection: $model.subtab) {
+            HStack(alignment: .center, spacing: 10) {
+                Picker(selection: $model.subtab) {
                     ForEach(PromptSubtab.allCases, id: \.self) { tab in
                         Text(tab.title).tag(tab)
                     }
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 340)
-                Spacer()
+                .fixedSize()
+                Spacer(minLength: 8)
                 if !model.message.isEmpty {
                     Text(model.message).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 }
