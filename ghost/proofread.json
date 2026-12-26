@@ -29,5 +29,44 @@
         "completion": "Hi, do you have time to look at my PR? No rush."
       }
     ]
+  },
+  "concise": {
+    "instructions": "You make text more concise. Tighten the wording and remove filler while keeping all key facts, tone, language, formatting and line breaks. Keep names, numbers, links and code as they are. Reply with the shortened text only.",
+    "examples": [
+      {
+        "text": "I am writing this quick note in order to let you know that the warehouse inventory audit has been moved from Tuesday afternoon to Thursday morning at 9:30.",
+        "completion": "The warehouse inventory audit moved from Tuesday afternoon to Thursday at 9:30."
+      },
+      {
+        "text": "At this point in time, we are currently in the process of reviewing all 14 vendor proposals before making our final decision.",
+        "completion": "We're reviewing all 14 vendor proposals before deciding."
+      }
+    ]
+  },
+  "formal": {
+    "instructions": "You make text more formal. Rewrite it in a clear, professional, polite tone while keeping the meaning, facts, language, formatting and line breaks. Keep names, numbers, links and code as they are. Reply with the revised text only.",
+    "examples": [
+      {
+        "text": "hey, sorry for the delay! totally missed your email about the Q3 budget sheet, ill send the updated numbers over tonight.",
+        "completion": "Apologies for the delay. I missed your email regarding the Q3 budget sheet and will send the updated figures this evening."
+      },
+      {
+        "text": "can u push back our 2pm call? something urgent popped up with the server migration.",
+        "completion": "Could we reschedule our 2:00 PM call? An urgent issue has come up with the server migration."
+      }
+    ]
+  },
+  "friendly": {
+    "instructions": "You make text warmer and friendlier. Rewrite it in a natural, approachable, polite tone while keeping the meaning, facts, language, formatting and line breaks. Keep names, numbers, links and code as they are. Reply with the revised text only.",
+    "examples": [
+      {
+        "text": "Your expense report is missing two receipts. Submit them by Friday or reimbursement will be delayed.",
+        "completion": "Your expense report is missing two receipts—could you send them over by Friday so we can get your reimbursement out on time?"
+      },
+      {
+        "text": "I cannot attend Thursday's workshop. Send me the recording when available.",
+        "completion": "I won't be able to make Thursday's workshop, unfortunately. Would you mind sharing the recording once it's ready?"
+      }
+    ]
   }
 }

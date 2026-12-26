@@ -5,11 +5,61 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// In-memory LRU cache for exact-text predictions (never persisted to disk; cleared on app switch or disable).
+private final class PredictionCache {
+    struct Entry {
+        let suggestion: String
+        let modelMs: Double
+        let cachedAt: TimeInterval
+    }
+    private let maxEntries = 64
+    private let ttl: TimeInterval = 120
+    private var store: [String: Entry] = [:]
+    private var order: [String] = []
+
+    private func makeKey(style: String, text: String) -> String {
+        style + "\u{0}" + String(text.suffix(600))
+    }
+
+    func get(style: String, text: String) -> Entry? {
+        let k = makeKey(style: style, text: text)
+        guard let e = store[k] else { return nil }
+        if CACurrentMediaTime() - e.cachedAt > ttl {
+            store.removeValue(forKey: k)
+            order.removeAll { $0 == k }
+            return nil
+        }
+        if let idx = order.firstIndex(of: k) {
+            order.remove(at: idx)
+            order.append(k)
+        }
+        return e
+    }
+
+    func set(style: String, text: String, suggestion: String, modelMs: Double) {
+        let k = makeKey(style: style, text: text)
+        store[k] = Entry(suggestion: suggestion, modelMs: modelMs, cachedAt: CACurrentMediaTime())
+        if let idx = order.firstIndex(of: k) { order.remove(at: idx) }
+        order.append(k)
+        while order.count > maxEntries {
+            let oldest = order.removeFirst()
+            store.removeValue(forKey: oldest)
+        }
+    }
+
+    func clear() {
+        store.removeAll()
+        order.removeAll()
+    }
+}
+
 final class Predictor {
     let panel = SuggestionPanel()
     private let axQueue = DispatchQueue(label: "ax", qos: .userInteractive)
+    private let cache = PredictionCache()
     private var ghost = ""                  // the suggestion still to come
     private var ghostFor = ""               // the text before the caret it continues
+    private var currentStyle = "general"    // style of the currently shown suggestion
     private var snap: FieldSnapshot?        // where it is shown
     private var record: SuggestionRecord?
     private var seq = 0                     // bumped on every key press: answers to older requests are dropped
@@ -23,14 +73,68 @@ final class Predictor {
     /// No requests while a prompt benchmark runs (the model has one cache) or after the user stopped the engine.
     static var paused = false
     private var task: URLSessionDataTask?
+    private var prefetchWork: DispatchWorkItem?
+    private var prefetchTask: URLSessionDataTask?
+    private(set) var snoozedUntil: Date?
+    private var snoozeTimer: Timer?
+    var onSnoozeChange: (() -> Void)?
+    var onActiveAppContext: ((String, String?) -> Void)?
+    private var lastReportedContext: (String, String?)?
 
-    var enabled: Bool { Pref.d.bool(forKey: Pref.predictions) && !Predictor.paused && !Services.shared.stoppedByUser }
+    var isSnoozed: Bool {
+        guard let until = snoozedUntil else { return false }
+        return until > Date()
+    }
+
+    var enabled: Bool {
+        Pref.d.bool(forKey: Pref.predictions) && !Predictor.paused && !Services.shared.stoppedByUser && !isSnoozed
+    }
+
+    func snooze(for seconds: TimeInterval) {
+        snoozeTimer?.invalidate()
+        snoozedUntil = Date().addingTimeInterval(seconds)
+        didDisable()
+        snoozeTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            self?.clearSnooze()
+        }
+        onSnoozeChange?()
+    }
+
+    func clearSnooze() {
+        snoozeTimer?.invalidate()
+        snoozeTimer = nil
+        if snoozedUntil != nil {
+            snoozedUntil = nil
+            onSnoozeChange?()
+        }
+    }
+
+    func didDisable() {
+        cancelPrefetch()
+        task?.cancel()
+        cache.clear()
+        if panel.visible { dismiss("dismissed") }
+    }
+
+    func styleChanged(for bundle: String, host: String?) {
+        cancelPrefetch()
+        cache.clear()
+        let style = Style.resolve(bundle: bundle, host: host)
+        if style == "off" {
+            if panel.visible { dismiss("dismissed") }
+        } else {
+            warmed = ""
+            warm(style)
+        }
+    }
 
     // MARK: events (main thread)
 
     func key(_ k: KeyPress) -> TapDecision {
+        cancelPrefetch()
         if panel.visible && !ghost.isEmpty {
-            if k.code == Int64(kVK_Tab) && k.plain && !k.shift { accept(); return .consume }
+            if matchesAcceptWord(k) { accept(); return .consume }
+            if matchesAcceptAll(k) { acceptAll(); return .consume }
             if k.code == Int64(kVK_Escape) && k.plain { dismiss("dismissed"); return .consume }
         }
         track(k)
@@ -51,13 +155,35 @@ final class Predictor {
         return .pass
     }
 
+    private func matchesAcceptWord(_ k: KeyPress) -> Bool {
+        switch Pref.d.string(forKey: Pref.acceptKey) ?? "tab" {
+        case "right": return k.code == Int64(kVK_RightArrow) && k.plain && !k.shift
+        case "optionTab": return k.code == Int64(kVK_Tab) && k.option && !k.command && !k.control && !k.shift
+        default: return k.code == Int64(kVK_Tab) && k.plain && !k.shift
+        }
+    }
+
+    private func matchesAcceptAll(_ k: KeyPress) -> Bool {
+        let wordKey = Pref.d.string(forKey: Pref.acceptKey) ?? "tab"
+        let allKey = Pref.d.string(forKey: Pref.acceptAllKey) ?? "right"
+        guard allKey != "off", allKey != wordKey else { return false }
+        switch allKey {
+        case "right": return k.code == Int64(kVK_RightArrow) && k.plain && !k.shift
+        case "shiftTab": return k.code == Int64(kVK_Tab) && k.plain && k.shift
+        default: return false
+        }
+    }
+
     func mouseDown(at p: CGPoint) {
+        cancelPrefetch()
         resetTyped()
         lastClick = p
         if panel.visible { dismiss("dismissed") }
     }
 
     func appChanged(pid: pid_t, bundle: String) {
+        cancelPrefetch()
+        cache.clear()
         resetTyped()
         lastClick = nil
         if panel.visible { dismiss("dismissed") }
@@ -142,6 +268,12 @@ final class Predictor {
     private func handle(_ s: FieldSnapshot?, retries: Int) {
         let keys = pendingKeys
         pendingKeys = 0
+        if let s, s.pid != getpid(), !s.bundle.isEmpty {
+            if lastReportedContext?.0 != s.bundle || lastReportedContext?.1 != s.host {
+                lastReportedContext = (s.bundle, s.host)
+                onActiveAppContext?(s.bundle, s.host)
+            }
+        }
         let style = s.map { Style.resolve(bundle: $0.bundle, host: $0.host) } ?? "off"
         guard enabled, let s, style != "off", s.pid != getpid() else {
             if panel.visible { dismiss("dismissed") }
@@ -166,8 +298,13 @@ final class Predictor {
     // MARK: asking the policy
 
     private func request(_ s: FieldSnapshot, style: String, depth: Int = 0) {
+        cancelPrefetch()
         task?.cancel()
         let my = seq, t0 = lastKeyAt
+        if let hit = cache.get(style: style, text: s.before) {
+            show(hit.suggestion, s, style: style, latency: (CACurrentMediaTime() - t0) * 1000, model: 0)
+            return
+        }
         let body: [String: Any] = ["app": "notes", "context": style, "text": String(s.before.suffix(2000)), "stream": "macapp"]
         task = Services.shared.post("/predict", body, timeout: 5) { r, err in
             guard my == self.seq else { return }                        // typed on meanwhile
@@ -184,6 +321,7 @@ final class Predictor {
                 Metrics.shared.log("request", ["app": s.bundle, "style": style, "outcome": why, "latency_ms": Int(latency)])
                 return
             }
+            self.cache.set(style: style, text: s.before, suggestion: sug, modelMs: model)
             self.readField { now in                                     // is the field still showing this text?
                 guard my == self.seq, let now, now.atLineEnd else { return }
                 if now.before == s.before {
@@ -199,10 +337,12 @@ final class Predictor {
         record?.finish("replaced")
         ghost = suggestion
         ghostFor = s.before
+        currentStyle = style
         snap = s
         record = SuggestionRecord(app: s.bundle, style: style, latency: latency, model: model, suggestion: suggestion,
                                   source: s.typed ? "typed" : "field")
         redraw()
+        schedulePrefetch(style: style)
     }
 
     private func redraw() {
@@ -213,6 +353,43 @@ final class Predictor {
         let end = trimmed.firstIndex(where: \.isWhitespace) ?? trimmed.endIndex
         panel.show(word: partial + trimmed[..<end], rest: trimmed[end...].trimmingCharacters(in: .whitespaces),
                    caret: s.caret, field: s.field, beside: Pref.d.string(forKey: Pref.position) == "beside")
+    }
+
+    // MARK: prefetching
+
+    private func cancelPrefetch() {
+        prefetchWork?.cancel()
+        prefetchWork = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+    }
+
+    private func schedulePrefetch(style: String) {
+        cancelPrefetch()
+        guard enabled, !Predictor.paused, style != "off", !ghost.isEmpty else { return }
+        let piece = firstWord(ghost)
+        guard !piece.isEmpty else { return }
+        let rest = ghost.dropFirst(piece.count)
+        let inserted = Pref.d.bool(forKey: Pref.spaceAfterWord) && (rest.isEmpty || rest.first == " ") ? piece + " " : piece
+        let nextText = ghostFor + inserted
+        guard cache.get(style: style, text: nextText) == nil else { return }
+        let mySeq = seq
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.enabled, !Predictor.paused, self.seq == mySeq, self.panel.visible else { return }
+            let body: [String: Any] = ["app": "notes", "context": style, "text": String(nextText.suffix(2000)), "stream": "macapp"]
+            self.prefetchTask = Services.shared.post("/predict", body, timeout: 5) { [weak self] r, _ in
+                guard let self else { return }
+                self.prefetchTask = nil
+                guard self.enabled, !Predictor.paused else { return }
+                guard let r, r["ok"] as? Bool == true else { return }
+                let sug = r["suggestion"] as? String ?? ""
+                guard !sug.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                let model = (r["timing"] as? [String: Any])?["model_ms"] as? Double ?? 0
+                self.cache.set(style: style, text: nextText, suggestion: sug, modelMs: model)
+            }
+        }
+        prefetchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     // MARK: accepting
@@ -231,11 +408,33 @@ final class Predictor {
         if typedValid { typed += insert }                               // our own key events do not reach track()
         record?.acceptedWords += 1
         record?.acceptedChars += piece.count
-        if ghost.trimmingCharacters(in: .whitespaces).isEmpty { dismiss("used") } else { redraw() }
+        if ghost.trimmingCharacters(in: .whitespaces).isEmpty {
+            dismiss("used")
+        } else {
+            redraw()
+            schedulePrefetch(style: currentStyle)
+        }
         scheduleRead(after: 0.06)                                       // move along, or ask what comes next
     }
 
+    private func acceptAll() {
+        let full = ghost
+        guard !full.isEmpty else { return }
+        seq += 1
+        lastKeyAt = CACurrentMediaTime()
+        let addSpace = Pref.d.bool(forKey: Pref.spaceAfterWord) && full.last.map({ !$0.isWhitespace && !$0.isNewline }) == true
+        let insert = addSpace ? full + " " : full
+        Keyboard.type(insert)
+        ghostFor += insert
+        if typedValid { typed += insert }
+        record?.acceptedWords += full.split(whereSeparator: \.isWhitespace).count
+        record?.acceptedChars += full.count
+        dismiss("used")
+        scheduleRead(after: 0.06)
+    }
+
     private func dismiss(_ how: String) {
+        cancelPrefetch()
         record?.finish(how)
         record = nil
         ghost = ""

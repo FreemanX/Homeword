@@ -41,8 +41,19 @@ enum Style {
         ("overleaf.com", "academic"), ("github.com", "code"), ("gitlab.com", "code"),
     ]
 
+    /// Normalize a user-entered domain or URL down to a lowercase host name (no scheme, path, query, or port).
+    static func normalizeHost(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = s.range(of: "://") { s = String(s[range.upperBound...]) }
+        if let idx = s.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { s = String(s[..<idx]) }
+        if let idx = s.firstIndex(of: ":") { s = String(s[..<idx]) }
+        s = s.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return s
+    }
+
     static func forHost(_ host: String) -> String? {
-        let h = host.lowercased()
+        let h = normalizeHost(host)
+        guard !h.isEmpty else { return nil }
         return hosts.first { h == $0.0 || h.hasSuffix("." + $0.0) }?.1
     }
 
@@ -52,14 +63,47 @@ enum Style {
         set { Pref.d.set(newValue, forKey: Pref.appStyles) }
     }
 
+    /// The user's per-website choices: normalized host name → style ("off" included). Missing = Automatic.
+    static var userHostChoices: [String: String] {
+        get {
+            let raw = Pref.d.dictionary(forKey: Pref.hostStyles) as? [String: String] ?? [:]
+            var out: [String: String] = [:]
+            for (k, v) in raw {
+                let h = normalizeHost(k)
+                if !h.isEmpty { out[h] = v }
+            }
+            return out
+        }
+        set {
+            var out: [String: String] = [:]
+            for (k, v) in newValue {
+                let h = normalizeHost(k)
+                if !h.isEmpty { out[h] = v }
+            }
+            Pref.d.set(out, forKey: Pref.hostStyles)
+        }
+    }
+
+    /// User override for a host (exact or suffix match, preferring the longest matching domain).
+    static func userForHost(_ host: String) -> String? {
+        let h = normalizeHost(host)
+        guard !h.isEmpty else { return nil }
+        return userHostChoices
+            .filter { k, _ in h == k || h.hasSuffix("." + k) }
+            .max { $0.key.count < $1.key.count }?
+            .value
+    }
+
     /// The automatic style of an app (no user choice), and for browsers of the page.
     static func automatic(bundle: String, host: String?) -> String {
         if browsers.contains(bundle), let host, let s = forHost(host) { return s }
         return builtIn[bundle] ?? "general"
     }
 
-    /// The style to use: the user's choice ("auto" = listed in Settings but automatic), else the automatic one.
+    /// The style to use: turning off a browser wins, then a per-website override, then a per-app choice, else automatic.
     static func resolve(bundle: String, host: String?) -> String {
+        if userChoices[bundle] == "off" { return "off" }
+        if browsers.contains(bundle), let host, let uh = userForHost(host), uh != "auto" { return uh }
         if let c = userChoices[bundle], c != "auto" { return c }
         return automatic(bundle: bundle, host: host)
     }

@@ -65,7 +65,13 @@ struct PromptEntry {
     /// The engine names prompts and categories in English: here they are named in the interface language, by their id.
     static func title(_ name: String, _ engine: String) -> String {
         if name.hasPrefix("predict-") { return Style.titles[String(name.dropFirst(8))] ?? engine }
-        return ["proofread-fix": L("Proofread"), "proofread-rewrite": L("Rewrite")][name] ?? engine
+        return [
+            "proofread-fix": L("Proofread"),
+            "proofread-rewrite": L("Rewrite"),
+            "proofread-concise": L("Shorter"),
+            "proofread-formal": L("Formal"),
+            "proofread-friendly": L("Friendly"),
+        ][name] ?? engine
     }
 
     static func note(_ group: String, _ engine: String) -> String {
@@ -106,9 +112,34 @@ struct PromptVersion: Identifiable {
     let result: [String: Any]?
 }
 
+enum PromptSubtab: String, CaseIterable {
+    case editor, bench, history
+    var title: String {
+        switch self {
+        case .editor: return L("Editor")
+        case .bench: return L("Benchmark & Cases")
+        case .history: return L("History")
+        }
+    }
+}
+
+struct PromptTestResult {
+    let isPrediction: Bool
+    let input: String
+    let suggestion: String
+    let partial: String
+    let suppressed: String?
+    let text: String
+    let changed: Bool
+    let changes: [[String: String]]
+    let warnings: [String]
+    let totalMs: Int?
+}
+
 final class PromptsModel: ObservableObject {
     @Published var entries: [PromptEntry] = []
     @Published var selected = "predict-general" { didSet { if selected != oldValue { select() } } }
+    @Published var subtab: PromptSubtab = UserDefaults(suiteName: UserDefaults.argumentDomain)?.string(forKey: "promptsAnchor") == "bench" ? .bench : .editor
     @Published var draft = PromptDraft() { didSet { if draft != oldValue { draftResult = nil; scheduleTokens() } } }
     @Published var tokens: (instructions: Int, prompt: Int, ms: Int?)?
     @Published var draftResult: [String: Any]?
@@ -123,14 +154,39 @@ final class PromptsModel: ObservableObject {
     @Published var suite: [SuiteCategory] = []
     @Published var suiteShown = false
     @Published var suiteCategory = ""
+    @Published var sampleText = ""
+    @Published var testing = false
+    @Published var testResult: PromptTestResult?
+    @Published var testError: String?
     private var tokenTimer: Timer?, casesTimer: Timer?, pollTimer: Timer?
-    private var tokenSeq = 0
+    private var tokenSeq = 0, testSeq = 0
+    private var testTask: URLSessionDataTask?
     private var loadingCases = false
 
     var entry: PromptEntry? { entries.first { $0.name == selected } }
     var dirty: Bool { entry.map { draft != $0.prompt } ?? false }
     var isPrediction: Bool { selected.hasPrefix("predict-") }
     var casePairs: [(String, String)] { LinePairs.split(casesLeft, casesRight).pairs }
+
+    var quickSamples: [String] {
+        switch selected {
+        case "predict-chat":
+            return ["Hey, are you free to grab lunch", "Sounds good, I will send it over in a"]
+        case "predict-email":
+            return ["Hi team, thanks for sending over the", "Please let me know if you have any"]
+        case "predict-work":
+            return ["The main goal of this proposal is to", "In summary, we recommend moving forward with"]
+        case "predict-academic":
+            return ["These results suggest that the observed", "In contrast to previous studies, our findings"]
+        case "predict-code":
+            return ["// Check if the cache is expired before", "fix: handle empty response when"]
+        case let n where n.hasPrefix("predict-"):
+            return ["I was thinking we should probably", "Let me double check the details and"]
+        default:
+            return ["I recieve your email yesterday and I think we should definitly meet tommorow to discuss about the project.",
+                    "The meeting was really very long and we basically talked about a lot of different things that we need to do soon."]
+        }
+    }
 
     func load(keepDraft: Bool = false) {
         Services.shared.get("/prompts") { r, err in
@@ -156,9 +212,73 @@ final class PromptsModel: ObservableObject {
         message = ""
         draft = entry?.prompt ?? PromptDraft()
         draftResult = nil
+        testTask?.cancel()
+        testing = false
+        testResult = nil
+        testError = nil
+        sampleText = quickSamples.first ?? ""
         loadHistory()
         loadCases()
         scheduleTokens(now: true)
+    }
+
+    // MARK: live prompt playground
+
+    func runTest() {
+        let text = sampleText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        testTask?.cancel()
+        testSeq += 1
+        let seq = testSeq
+        let name = selected
+        let pred = isPrediction
+        testing = true
+        testError = nil
+        testResult = nil
+        testTask = Services.shared.post("/prompts/test", ["name": name, "prompt": draft.json, "text": text], timeout: 30) { r, err in
+            guard seq == self.testSeq else { return }
+            self.testing = false
+            if err == "cancelled" { return }
+            guard let r else {
+                self.testError = err ?? L("The engine did not answer. Make sure it is running in the Engine tab.")
+                return
+            }
+            guard r["ok"] as? Bool == true else {
+                self.testError = (r["error"] as? String) ?? L("Live prompt testing is not available on this engine.")
+                return
+            }
+            let timing = r["timing"] as? [String: Any]
+            let totalMs = (timing?["total_ms"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
+            if pred {
+                self.testResult = PromptTestResult(
+                    isPrediction: true,
+                    input: text,
+                    suggestion: r["suggestion"] as? String ?? "",
+                    partial: r["partial"] as? String ?? "",
+                    suppressed: r["suppressed"] as? String,
+                    text: "",
+                    changed: false,
+                    changes: [],
+                    warnings: [],
+                    totalMs: totalMs
+                )
+            } else {
+                let rawChanges = r["changes"] as? [[String: Any]] ?? []
+                let changes = rawChanges.map { $0.compactMapValues { $0 as? String } }
+                self.testResult = PromptTestResult(
+                    isPrediction: false,
+                    input: text,
+                    suggestion: "",
+                    partial: "",
+                    suppressed: nil,
+                    text: r["text"] as? String ?? "",
+                    changed: r["changed"] as? Bool ?? false,
+                    changes: changes,
+                    warnings: r["warnings"] as? [String] ?? [],
+                    totalMs: totalMs
+                )
+            }
+        }
     }
 
     func loadHistory() {
@@ -349,13 +469,28 @@ struct PromptsView: View {
             .frame(width: 190)
             Divider()
             if let e = model.entry {
-                ScrollViewReader { proxy in
-                    ScrollView { editor(e).padding(14) }
-                        .onAppear {   // for development: `--args -show prompts -promptsAnchor bench` shows the benchmark
-                            if let a = UserDefaults(suiteName: UserDefaults.argumentDomain)?.string(forKey: "promptsAnchor") {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { proxy.scrollTo(a, anchor: .top) }
+                VStack(alignment: .leading, spacing: 0) {
+                    promptHeader(e)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 10)
+                    Divider()
+                    ScrollView {
+                        Group {
+                            switch model.subtab {
+                            case .editor: editorSubtab(e)
+                            case .bench: benchmark(e).id("bench")
+                            case .history: historyList()
                             }
                         }
+                        .padding(14)
+                    }
+                    .sheet(isPresented: $model.suiteShown) { SuiteSheet(model: model) }
+                }
+                .onAppear {
+                    if UserDefaults(suiteName: UserDefaults.argumentDomain)?.string(forKey: "promptsAnchor") == "bench" {
+                        model.subtab = .bench
+                    }
                 }
             } else {
                 VStack {
@@ -371,9 +506,19 @@ struct PromptsView: View {
     }
 
     private func icon(_ name: String) -> String {
-        ["predict-general": "text.cursor", "predict-chat": "bubble.left.and.bubble.right", "predict-email": "envelope",
-         "predict-work": "doc.text", "predict-academic": "graduationcap", "predict-code": "chevron.left.forwardslash.chevron.right",
-         "proofread-fix": "checkmark.circle", "proofread-rewrite": "wand.and.stars"][name] ?? "text.bubble"
+        [
+            "predict-general": "text.cursor",
+            "predict-chat": "bubble.left.and.bubble.right",
+            "predict-email": "envelope",
+            "predict-work": "doc.text",
+            "predict-academic": "graduationcap",
+            "predict-code": "chevron.left.forwardslash.chevron.right",
+            "proofread-fix": "checkmark.circle",
+            "proofread-rewrite": "wand.and.stars",
+            "proofread-concise": "arrow.down.right.and.arrow.up.left",
+            "proofread-formal": "briefcase",
+            "proofread-friendly": "face.smiling",
+        ][name] ?? "text.bubble"
     }
 
     private func header(_ title: String, _ hint: String, info: String) -> some View {
@@ -400,13 +545,47 @@ struct PromptsView: View {
         .font(.caption).foregroundStyle(.secondary)
     }
 
-    @ViewBuilder private func editor(_ e: PromptEntry) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+    @ViewBuilder private func promptHeader(_ e: PromptEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(e.title).font(.title2.bold())
                 Text(e.custom ? L("Your version") : L("Default")).font(.callout).foregroundStyle(.secondary)
+                if model.dirty {
+                    Text(L("Unsaved"))
+                        .font(.caption.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.orange.opacity(0.18)))
+                        .foregroundStyle(.orange)
+                }
                 Spacer()
+                Button(L("Reset to Default")) { model.resetToDefault() }
+                    .disabled(!e.custom && !model.dirty)
+                Button(L("Revert")) { model.revert() }
+                    .disabled(!model.dirty)
+                Button(L("Save")) { model.save() }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(!model.dirty || model.draft.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            HStack(alignment: .center) {
+                Picker("", selection: $model.subtab) {
+                    ForEach(PromptSubtab.allCases, id: \.self) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 340)
+                Spacer()
+                if !model.message.isEmpty {
+                    Text(model.message).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func editorSubtab(_ e: PromptEntry) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             Text(e.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             title(L("Instructions"), Tips.instructions)
@@ -414,13 +593,13 @@ struct PromptsView: View {
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .frame(height: 80)
+                .frame(minHeight: 80, maxHeight: 120)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
 
             header(L("Examples"), L("one per line, left and right paired by line number; the model imitates these closely"), info: Tips.examples)
             columnLabels(e.labels.first ?? "", e.labels.last ?? "")
-            PairedLinesEditor(left: $model.draft.left, right: $model.draft.right).frame(height: 150)
+            PairedLinesEditor(left: $model.draft.left, right: $model.draft.right).frame(minHeight: 140, idealHeight: 160)
             if !model.draft.incomplete.isEmpty {
                 Label(L("Left out (only one side filled in): line %@", model.draft.incomplete.map(String.init).joined(separator: ", ")),
                       systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
@@ -441,23 +620,132 @@ struct PromptsView: View {
             }
             .font(.caption).foregroundStyle(.secondary)
 
-            HStack {
-                Button(L("Reset to Default")) { model.resetToDefault() }
-                    .disabled(!e.custom && !model.dirty)
-                Spacer()
-                Text(model.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                Button(L("Revert")) { model.revert() }.disabled(!model.dirty)
-                Button(L("Save")) { model.save() }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!model.dirty || model.draft.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
-            Divider()
-            benchmark(e).id("bench")
-                .sheet(isPresented: $model.suiteShown) { SuiteSheet(model: model) }
-            Divider()
-            historyList()
+            playgroundCard()
         }
+    }
+
+    @ViewBuilder private func playgroundCard() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center) {
+                Label(L("Try this prompt"), systemImage: "play.circle")
+                    .font(.headline)
+                Spacer()
+                Menu(L("Samples")) {
+                    ForEach(model.quickSamples, id: \.self) { sample in
+                        Button(sample) {
+                            model.sampleText = sample
+                            model.runTest()
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .fixedSize()
+            }
+            if model.isPrediction {
+                HStack(spacing: 8) {
+                    TextField(L("Type a sample sentence to test…"), text: $model.sampleText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.runTest() }
+                    Button(L("Test")) { model.runTest() }
+                        .disabled(model.testing || model.sampleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } else {
+                VStack(alignment: .trailing, spacing: 6) {
+                    TextEditor(text: $model.sampleText)
+                        .font(.body)
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
+                        .frame(height: 68)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                    Button(L("Test")) { model.runTest() }
+                        .disabled(model.testing || model.sampleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            if model.testing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Running prompt…")).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let err = model.testError {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let res = model.testResult {
+                playgroundResultView(res)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+    }
+
+    @ViewBuilder private func playgroundResultView(_ res: PromptTestResult) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if res.isPrediction {
+                if !res.suggestion.isEmpty {
+                    Text("\(Text(res.input))\(Text(res.suggestion).foregroundColor(.accentColor).bold())")
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(res.suppressed.map { L("No suggestion (%@)", $0) } ?? L("No suggestion"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                if res.changed {
+                    Text(playgroundDiffText(res.changes, fallback: res.text))
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(L("No changes needed"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(res.warnings, id: \.self) { w in
+                    Label(w, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+            if let ms = res.totalMs {
+                Text(L("%d ms", ms))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+    }
+
+    private func playgroundDiffText(_ changes: [[String: String]], fallback: String) -> AttributedString {
+        guard !changes.isEmpty else { return AttributedString(fallback) }
+        var out = AttributedString()
+        for c in changes {
+            let a = c["a"] ?? "", b = c["b"] ?? ""
+            switch c["op"] {
+            case "equal": out += AttributedString(b)
+            default:
+                if !a.isEmpty {
+                    var del = AttributedString(a)
+                    del.strikethroughStyle = .single
+                    del.foregroundColor = .red
+                    out += del
+                }
+                if !b.isEmpty {
+                    var ins = AttributedString(b)
+                    ins.foregroundColor = .green
+                    ins.font = .body.bold()
+                    out += ins
+                }
+            }
+        }
+        return out
     }
 
     // MARK: benchmark
@@ -471,7 +759,7 @@ struct PromptsView: View {
             return [cases, Column(title: L("Fully corrected"), key: "exact", kind: .pct, info: Tips.exact),
                     Column(title: L("Word match"), key: "word_match", kind: .pct, info: Tips.wordMatch), lat]
         }
-        if name == "proofread-rewrite" { return [cases, Column(title: L("Length vs. original"), key: "length_ratio", kind: .num, info: Tips.length), lat] }
+        if name.hasPrefix("proofread-") { return [cases, Column(title: L("Length vs. original"), key: "length_ratio", kind: .num, info: Tips.length), lat] }
         return [cases, Column(title: L("Next word right"), key: "next_word", kind: .pct, info: Tips.nextWord),
                 Column(title: L("Words right"), key: "words_right", kind: .num, info: Tips.wordsRight),
                 Column(title: L("Completions"), key: "completions", kind: .pct, info: Tips.completions),
@@ -521,7 +809,7 @@ struct PromptsView: View {
         }()
         VStack(alignment: .leading, spacing: 10) {
             header(L("Benchmark"), model.isPrediction ? L("does the prompt guess what was typed next?")
-                   : (e.name == "proofread-rewrite" ? L("no single right answer: length and speed only") : L("does it correct known mistakes?")),
+                   : (e.name == "proofread-fix" ? L("does it correct known mistakes?") : L("no single right answer: length and speed only")),
                    info: Tips.benchmark)
 
             HStack(alignment: .firstTextBaseline) {
@@ -536,7 +824,7 @@ struct PromptsView: View {
 
             title(L("Your test cases"), Tips.cases, font: .subheadline.bold())
             columnLabels(model.isPrediction ? L("Typed text") : L("Text"),
-                         e.name == "proofread-fix" ? L("Corrected text") : (e.name == "proofread-rewrite" ? L("A good rewrite") : L("What comes next")))
+                         e.name == "proofread-fix" ? L("Corrected text") : (!model.isPrediction ? L("A good rewrite") : L("What comes next")))
             PairedLinesEditor(left: $model.casesLeft, right: $model.casesRight).frame(height: 110)
             Text(L("%d cases saved for this prompt (kept on this Mac, outside the repo). They run as their own section.", model.savedCases))
                 .font(.caption).foregroundStyle(.secondary)

@@ -9,11 +9,19 @@ enum Pref {
     static let proofreadKey = "proofreadShortcut", rewriteKey = "rewriteShortcut", stoppedByUser = "engineStoppedByUser"
     static let spaceAfterWord = "spaceAfterAcceptedWord", typedFallback = "typedKeysFallback"
     static let inlinePredictionReminded = "inlinePredictionReminded"
+    static let acceptKey = "acceptKey", acceptAllKey = "acceptAllKey", popupSize = "popupSize"
+    static let actionsPaletteKey = "actionsPaletteShortcut", togglePredictionsKey = "togglePredictionsShortcut"
+    static let hostStyles = "hostStyles", onboardingCompleted = "onboardingCompleted"
 
     static func register() {
         UserDefaults.standard.register(defaults: [
             predictions: true, proofreading: true, minChars: 3, position: "below", chromium: true, spaceAfterWord: true, typedFallback: true,
             proofreadKey: Hotkey.defaultProofread.dict, rewriteKey: Hotkey.defaultRewrite.dict,
+            acceptKey: "tab", acceptAllKey: "right", popupSize: "normal",
+            actionsPaletteKey: Hotkey(code: 49, mods: CGEventFlags([.maskControl, .maskAlternate]).rawValue).dict,
+            togglePredictionsKey: Hotkey.none.dict,
+            hostStyles: [String: String](),
+            onboardingCompleted: false,
         ])
     }
     static var d: UserDefaults { .standard }
@@ -130,6 +138,8 @@ final class Services {
     private(set) var modelUp = false
     /// The on-device model: "available", or why not (device_not_eligible, apple_intelligence_off, model_not_ready); nil = unknown.
     private(set) var availability: String?
+    /// The active on-device model variant reported by predictd (e.g. "AFM 3 Core Advanced"), if available.
+    private(set) var modelVariant: String?
     /// What to tell the user when the model cannot be used, else nil.
     var availabilityProblem: String? {
         switch availability {
@@ -223,11 +233,37 @@ final class Services {
 
     /// Is the OpenAI-compatible API answering? (yes, the model's context window on this Mac: 4096 or 8192 tokens, 0 if not given)
     func checkAPI(done: @escaping (Bool, Int) -> Void) {
-        guard let url = URL(string: "http://127.0.0.1:\(EngineConfig.apiPort)/v1/models") else { return done(false, 0) }
+        let port = EngineConfig.apiPort
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/models") else { return done(false, 0) }
         session.dataTask(with: URLRequest(url: url, timeoutInterval: 2)) { data, _, _ in
             let models = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["data"] as? [[String: Any]]
             let window = models?.first?["context_window"] as? Int ?? 0
-            DispatchQueue.main.async { done(models != nil, window) }
+            let variantFromModels = models?.first?["variant"] as? String
+            guard models != nil else {
+                DispatchQueue.main.async { done(false, 0) }
+                return
+            }
+            if let v = variantFromModels, !v.isEmpty {
+                DispatchQueue.main.async {
+                    self.modelVariant = v
+                    done(true, window)
+                }
+                return
+            }
+            guard let healthURL = URL(string: "http://127.0.0.1:\(port)/health") else {
+                DispatchQueue.main.async { done(true, window) }
+                return
+            }
+            self.session.dataTask(with: URLRequest(url: healthURL, timeoutInterval: 1.5)) { hData, _, _ in
+                let hObj = hData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let mInfo = hObj?["model"] as? [String: Any]
+                let variant = mInfo?["variant"] as? String
+                let ctx = window > 0 ? window : (mInfo?["contextSize"] as? Int ?? 0)
+                DispatchQueue.main.async {
+                    if let variant, !variant.isEmpty { self.modelVariant = variant }
+                    done(true, ctx)
+                }
+            }.resume()
         }.resume()
     }
 

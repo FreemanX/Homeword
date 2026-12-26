@@ -4,12 +4,15 @@
 //     POST /predict    {"app": "chat", "text": "See you tomor", "stream": "pi", "context": "chat", "opts": {...}}  ->  the ghost
 //                      answer (Policy.swift); `context`: a writing style (general, chat, email, work, academic, code; default general)
 //     POST /warm       {"context": "chat"}: the user is about to type in this style: pin and prewarm its prompt
-//     POST /proofread  {"text": "...", "mode": "fix" | "rewrite"}  ->  {"text", "changed", "changes", "warnings", ...}
+//     POST /proofread  {"text": "...", "mode": "fix" | "rewrite" | "concise" | "formal" | "friendly"}  ->  {"text", "changed", "changes", "warnings", ...}
+//     POST /proofread/stream  {"text": "...", "mode": ...}  ->  NDJSON stream (start, progress per paragraph, done with full result)
 //     GET  /prompts    -> {"prompts": [{"name", "group", "title", "prompt", "default", "custom", "hash", "result", "suite_cases",
 //                      ...}]}: every prompt (prediction per style, proofreading per mode), the one in use and the shipped one
 //                      (Prompts.swift), and the size of the benchmark it runs on
 //     POST /prompts    {"name": "predict-chat", "prompt": {"instructions", "examples"}} saves the user's version (and a history
 //                      entry), {"name": ..., "reset": true} restores the shipped one
+//     POST /prompts/test  {"name": "predict-chat" | "proofread-fix" | ..., "prompt"?: {...}, "text": "..."}  ->  single prediction
+//                      or proofread result using the draft (or current) prompt without saving or disturbing the pinned profile
 //     GET  /history?name=predict-chat  -> {"versions": [{"hash", "saved_at", "prompt", "result"}]}: the last saved versions
 //                      (results from another version of the suite are left out: they are not comparable)
 //     POST /tokens     {"name", "prompt"?}  ->  {"instructions": n, "prompt": n (instructions + examples as sent), "ms": est.}

@@ -76,11 +76,24 @@ final class SuggestionRecord {
 /// Aggregates for the statistics window (bench/app_metrics.py computes the same from the file).
 struct MetricsSummary {
     var shown = 0, accepted = 0, acceptedWords = 0, acceptedChars = 0, typedAlong = 0, keys = 0
+    var sourceField = 0, sourceTyped = 0
     var latencies: [Double] = [], models: [Double] = []
     var empty = 0, errors = 0
     var perApp: [String: (shown: Int, accepted: Int)] = [:]
     var perStyle: [String: (shown: Int, accepted: Int, latencies: [Double])] = [:]
     var proofreads = 0, replaced = 0, copied = 0, cancelled = 0, failed = 0, proofLatencies: [Double] = []
+
+    /// Filter raw metric events to those on or after `since` (ISO8601 `"t"` timestamps). Nil returns all events.
+    static func filter(_ events: [[String: Any]], since: Date?) -> [[String: Any]] {
+        guard let since else { return events }
+        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return events.filter { e in
+            guard let t = e["t"] as? String, let d = iso.date(from: t) ?? isoFrac.date(from: t) else { return false }
+            return d >= since
+        }
+    }
 
     init(_ events: [[String: Any]]) {
         for e in events {
@@ -88,6 +101,11 @@ struct MetricsSummary {
             switch e["kind"] as? String {
             case "suggestion":
                 shown += 1
+                switch e["source"] as? String {
+                case "typed": sourceTyped += 1
+                case "field": sourceField += 1
+                default: break
+                }
                 let w = e["accepted_words"] as? Int ?? 0
                 if w > 0 { accepted += 1 }
                 acceptedWords += w; acceptedChars += e["accepted_chars"] as? Int ?? 0; typedAlong += e["typed_along"] as? Int ?? 0

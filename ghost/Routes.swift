@@ -70,8 +70,21 @@ func currentSuite() -> (cases: [[String: Any]], id: String) {
     suiteCache = (langs, cases, id)
     return (cases, id)
 }
-let proofSuiteIDs = ["fix": suiteID("fix"), "rewrite": suiteID("rewrite")]
+let proofSuiteIDs: [String: String] = {
+    let rewriteID = suiteID("rewrite")
+    return ["fix": suiteID("fix"), "rewrite": rewriteID, "concise": rewriteID, "formal": rewriteID, "friendly": rewriteID]
+}()
 func suiteIDFor(_ kind: String, _ key: String) -> String? { kind == "predict" ? currentSuite().id : proofSuiteIDs[key] }
+func proofreadTitle(_ key: String) -> String {
+    switch key {
+    case "fix": return "Proofread"
+    case "rewrite": return "Rewrite"
+    case "concise": return "Shorter"
+    case "formal": return "Formal"
+    case "friendly": return "Friendly"
+    default: return key.capitalized
+    }
+}
 func sizes(_ kind: String) -> (Int, Int) {
     if kind == "predict" { let c = currentSuite().cases; return (c.count, categories(c).count) }
     return ((loadCases()["proofread"] ?? []).count, 1)
@@ -105,7 +118,7 @@ func entry(_ name: String) throws -> [String: Any] {
     let p = try current(name), d = try defaultOf(name)
     let custom = ghost.user.get(name) != nil
     return ["name": name, "group": kind == "predict" ? "prediction" : "proofreading",
-            "title": kind == "predict" ? ghost.styleTitle(key) : (key == "fix" ? "Proofread" : "Rewrite"),
+            "title": kind == "predict" ? ghost.styleTitle(key) : proofreadTitle(key),
             "prompt": p, "default": d, "custom": custom, "hash": promptHash(p),
             "default_hash": promptHash(d), "result": try storedResult(name, p), "default_result": try storedResult(name, d),
             "user_result": ghost.user.result(name, p, scope: "user") ?? NSNull(), "user_cases": ghost.user.cases(name).count,
@@ -117,7 +130,27 @@ func entry(_ name: String) throws -> [String: Any] {
 }
 
 func catalog() throws -> [[String: Any]] {
-    try ghost.styleNames().map { try entry("predict-" + $0) } + [try entry("proofread-fix"), try entry("proofread-rewrite")]
+    try ghost.styleNames().map { try entry("predict-" + $0) } + Proofreader.modes.map { try entry("proofread-" + $0) }
+}
+
+/// Test a draft (or current) prompt on a single input without saving or disturbing the pinned profile.
+func testPrompt(_ req: [String: Any]) throws -> [String: Any] {
+    let name = req["name"] as? String ?? ""
+    let (kind, key) = try parse(name)
+    let prompt = (req["prompt"] != nil && !(req["prompt"] is NSNull)) ? try cleanPrompt(req["prompt"]) : try current(name)
+    let text = req["text"] as? String ?? ""
+    if kind == "predict" {
+        let app = (req["app"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ghost.styleLabel(key)
+        let lang = (req["language"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return withLink { ln in
+            let r = try ghost.predict(ln, app, text, stream: "prompt-test", style: key, prompt: prompt, keepApp: true, language: lang)
+            ghost.forgetLanguage("prompt-test")
+            return r
+        }
+    }
+    return withLink { ln in
+        try proof.run(ln, text, mode: key, stream: "prompt-test", prompt: prompt)
+    }
 }
 
 func save(_ req: [String: Any]) throws -> [String: Any] {
@@ -288,6 +321,8 @@ func handlePOST(_ path: String, _ body: Data) -> (Int, [String: Any]) {
             return (200, withLink { ln in try ghost.warm(ln, (req["context"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "general") })
         case "/prompts":
             return (200, try save(req))
+        case "/prompts/test":
+            return (200, try testPrompt(req))
         case "/tokens":
             return (200, try tokens(req))
         case "/bench":
@@ -329,7 +364,7 @@ func handlePOST(_ path: String, _ body: Data) -> (Int, [String: Any]) {
                                            style: style, keepApp: truthy(req["keep_app"]))
             return (200, ["ok": true, "generate": gen ?? NSNull(), "profile": ghost.profile(ctx.cfg, ctx.style)])
         default:
-            return (404, ["ok": false, "error": "POST /predict, /warm, /proofread, /prompts, /tokens, /bench, /cases, /settings or /request"])
+            return (404, ["ok": false, "error": "POST /predict, /warm, /proofread, /proofread/stream, /prompts, /prompts/test, /tokens, /bench, /cases, /settings or /request"])
         }
     } catch {
         return (400, ["ok": false, "error": "\(error)"])
@@ -338,11 +373,7 @@ func handlePOST(_ path: String, _ body: Data) -> (Int, [String: Any]) {
 
 // MARK: HTTP
 
-func reply(_ fd: Int32, _ code: Int, _ obj: [String: Any]) {
-    let body = jsonData(obj)
-    let reason = [200: "OK", 400: "Bad Request", 404: "Not Found"][code] ?? "Error"
-    var data = Data("HTTP/1.1 \(code) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
-    data.append(body)
+func writeAll(_ fd: Int32, _ data: Data) {
     data.withUnsafeBytes { p in
         var off = 0
         while off < p.count {
@@ -351,6 +382,40 @@ func reply(_ fd: Int32, _ code: Int, _ obj: [String: Any]) {
             off += n
         }
     }
+}
+
+func writeNDJSON(_ fd: Int32, _ obj: [String: Any]) {
+    var line = jsonData(obj)
+    line.append(0x0A)
+    writeAll(fd, line)
+}
+
+func reply(_ fd: Int32, _ code: Int, _ obj: [String: Any]) {
+    let body = jsonData(obj)
+    let reason = [200: "OK", 400: "Bad Request", 404: "Not Found"][code] ?? "Error"
+    var data = Data("HTTP/1.1 \(code) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+    data.append(body)
+    writeAll(fd, data)
+}
+
+func streamProofread(_ fd: Int32, _ body: Data) {
+    guard let req = (body.isEmpty ? [:] : jsonObject(body)) as? [String: Any] else {
+        reply(fd, 400, ["ok": false, "error": "body is not JSON"])
+        return
+    }
+    let text = req["text"] as? String ?? ""
+    let mode = req["mode"] as? String ?? "fix"
+    let total = pyStrip(text).isEmpty ? 0 : splitParagraphs(text).enumerated().filter { $0.offset % 2 == 0 && !pyStrip($0.element).isEmpty }.count
+    writeAll(fd, Data("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".utf8))
+    writeNDJSON(fd, ["type": "start", "total": total])
+    let res = withLink { ln in
+        try proof.run(ln, text, mode: mode, onProgress: { done, tot, partial in
+            writeNDJSON(fd, ["type": "progress", "done": done, "total": tot, "text": partial])
+        })
+    }
+    var doneObj = res
+    doneObj["type"] = "done"
+    writeNDJSON(fd, doneObj)
 }
 
 func serve(_ fd: Int32) {
@@ -396,6 +461,8 @@ func serve(_ fd: Int32) {
             _ = try? ln.call(["op": "shutdown"], timeout: 3)
         }
         exit(0)
+    } else if method == "POST" && path == "/proofread/stream" {
+        streamProofread(fd, body)
     } else if method == "POST" {
         let (code, obj) = handlePOST(path, body)
         reply(fd, code, obj)

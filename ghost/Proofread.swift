@@ -145,7 +145,7 @@ final class Proofreader {
     var contextSize: Int?                                    // the model's window on this Mac (4096 or 8192), from predictd
     let lock = NSLock()
     static let prompts: [String: Any] = readJSON(ROOT + "/ghost/proofread.json") as? [String: Any] ?? [:]
-    static let modes = ["fix", "rewrite"]
+    static let modes = ["fix", "rewrite", "concise", "formal", "friendly"]
 
     init(cfg: @escaping () -> [String: Any], user: UserPrompts) {
         self.cfg = cfg
@@ -202,9 +202,10 @@ final class Proofreader {
         return min(knob, max(0, Int(Double(ctx - prefix - 40) / 2.6)))
     }
 
-    func run(_ link: Link, _ text: String, mode: String = "fix", stream: String = "proofread", prompt: [String: Any]? = nil) throws -> [String: Any] {
+    func run(_ link: Link, _ text: String, mode: String = "fix", stream: String = "proofread", prompt: [String: Any]? = nil,
+             onProgress: ((_ done: Int, _ total: Int, _ partialText: String) -> Void)? = nil) throws -> [String: Any] {
         let t0 = now()
-        guard Proofreader.modes.contains(mode) else { return ["ok": false, "error": "mode must be one of ['fix', 'rewrite']"] }
+        guard Proofreader.modes.contains(mode) else { return ["ok": false, "error": "mode must be one of \(Proofreader.modes)"] }
         if pyStrip(text).isEmpty { return ["ok": true, "text": text, "changed": false, "changes": [["op": "equal", "a": text, "b": text]]] }
         // one paragraph per request: the model then never sees (and drops) repeated passages, never hits the token cap on a long
         // text, and each request stays small; the profile's prefix is cached across them
@@ -213,6 +214,8 @@ final class Proofreader {
         let limit = inputLimit(link, name)
         let longest = stride(from: 0, to: parts.count, by: 2).map { estTokens(pyStrip(parts[$0])) }.max() ?? 0
         if longest > Double(limit) { return ["ok": false, "error": "a paragraph is too long (about \(Int(longest)) tokens, at most \(limit))"] }
+        let total = parts.enumerated().filter { $0.offset % 2 == 0 && !pyStrip($0.element).isEmpty }.count
+        var done = 0
         var out: [String] = [], modelMs = 0.0, truncated = false, warnings: [String] = []
         var tokens: [String: Double] = ["in": 0, "cached": 0, "out": 0]
         for (i, part) in parts.enumerated() {
@@ -237,8 +240,9 @@ final class Proofreader {
                 fixed = pyStrip(String(scalars: fs[1..<(fs.count - 1)]))
             }
             if fixed.isEmpty { return ["ok": false, "error": "the model returned nothing"] }
-            // a fix keeps about the same length, a rewrite may shorten; much less means the model dropped content
-            if Double(fixed.pyLen) < Double(core.pyLen) * (mode == "fix" ? 0.8 : 0.4) {
+            // a fix keeps about the same length, concise shortens more, rewrite/formal/friendly may shorten; much less means dropped content
+            let minRatio = mode == "fix" ? 0.8 : (mode == "concise" ? 0.25 : 0.4)
+            if Double(fixed.pyLen) < Double(core.pyLen) * minRatio {
                 warnings.append("paragraph \(i / 2 + 1) came back much shorter: check it before replacing")
             }
             truncated = truncated || resp["finish"] as? String == "length"
@@ -247,6 +251,8 @@ final class Proofreader {
             let ps = part.sc
             let lead = ps.prefix(ps.count - pyLStrip(part).pyLen), trail = ps.suffix(ps.count - pyRStrip(part).pyLen)
             out.append(String(scalars: lead) + fixed + String(scalars: trail))
+            done += 1
+            onProgress?(done, total, out.joined())
         }
         let result = out.joined()
         if truncated { warnings.append("the answer was cut off: check the end before replacing") }

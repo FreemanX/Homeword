@@ -1,6 +1,8 @@
 // The Settings window: General (prediction, proofreading, shortcuts), Apps (a writing style per app, or off), Prompts
 // (PromptsView.swift), Statistics (from the metrics file) and Engine (the local service, the OpenAI-compatible API, permissions).
 import AppKit
+import Combine
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -20,7 +22,7 @@ struct SettingsView: View {
             EngineTab().tabItem { Label(L("Engine"), systemImage: "cpu") }.tag("engine")
         }
         .padding(12)
-        .frame(width: 880, height: 660)
+        .frame(minWidth: 820, minHeight: 580)
     }
 }
 
@@ -173,9 +175,64 @@ final class InlinePredictionModel: ObservableObject {
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 }
 
+final class LaunchAtLoginModel: ObservableObject {
+    @Published var enabled = false
+    @Published var statusMessage: String?
+    private var observer: Any?
+
+    init() {
+        refresh()
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+    func refresh(keepError: Bool = false) {
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            enabled = true
+            if !keepError { statusMessage = nil }
+        case .requiresApproval:
+            enabled = false
+            statusMessage = L("Requires approval in System Settings → General → Login Items.")
+        default:
+            enabled = false
+            if !keepError { statusMessage = nil }
+        }
+    }
+
+    func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            statusMessage = nil
+            refresh()
+        } catch {
+            statusMessage = error.localizedDescription
+            refresh(keepError: true)
+        }
+    }
+}
+
 final class ShortcutsModel: ObservableObject {
+    static let defaultActionsPalette = Hotkey(code: 49, mods: CGEventFlags([.maskControl, .maskAlternate]).rawValue)
     let proofread = HotkeyRecorderModel(key: Pref.proofreadKey)
     let rewrite = HotkeyRecorderModel(key: Pref.rewriteKey)
+    let actionsPalette = HotkeyRecorderModel(key: Pref.actionsPaletteKey)
+    let togglePredictions = HotkeyRecorderModel(key: Pref.togglePredictionsKey)
+    private var bag: Set<AnyCancellable> = []
+
+    var all: [HotkeyRecorderModel] { [proofread, rewrite, actionsPalette, togglePredictions] }
+
+    init() {
+        for m in [proofread, rewrite, actionsPalette, togglePredictions] {
+            m.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        }
+    }
+
+    func others(excluding m: HotkeyRecorderModel) -> [HotkeyRecorderModel] {
+        all.filter { $0 !== m }
+    }
 }
 
 struct GeneralTab: View {
@@ -183,9 +240,13 @@ struct GeneralTab: View {
     @AppStorage(Pref.proofreading) var proofreading = true
     @AppStorage(Pref.minChars) var minChars = 3
     @AppStorage(Pref.position) var position = "below"
+    @AppStorage(Pref.popupSize) var popupSize = "normal"
+    @AppStorage(Pref.acceptKey) var acceptKey = "tab"
+    @AppStorage(Pref.acceptAllKey) var acceptAllKey = "right"
     @AppStorage(Pref.chromium) var chromium = true
     @AppStorage(Pref.spaceAfterWord) var spaceAfterWord = true
     @AppStorage(Pref.typedFallback) var typedFallback = true
+    @StateObject private var login = LaunchAtLoginModel()
     @StateObject private var keys = ShortcutsModel()
     @StateObject private var words = WordsModel()
     @StateObject private var languages = LanguagesModel()
@@ -193,6 +254,14 @@ struct GeneralTab: View {
 
     var body: some View {
         Form {
+            Section(L("Startup")) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(L("Launch Homeword at login"), isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
+                    if let msg = login.statusMessage {
+                        Text(msg).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             Section(L("Next-word suggestions")) {
                 if inline.on {
                     VStack(alignment: .leading, spacing: 4) {
@@ -211,6 +280,26 @@ struct GeneralTab: View {
                 Picker(L("Pop-up position"), selection: $position) {
                     Text(L("Below the cursor")).tag("below")
                     Text(L("Next to the cursor")).tag("beside")
+                }
+                Picker(L("Pop-up text size"), selection: $popupSize) {
+                    Text(L("Small")).tag("small")
+                    Text(L("Normal")).tag("normal")
+                    Text(L("Large")).tag("large")
+                }
+                Picker(L("Accept word key"), selection: $acceptKey) {
+                    Text(L("Tab (⇥)")).tag("tab")
+                    Text(L("Right Arrow (→)")).tag("right")
+                    Text(L("Option-Tab (⌥⇥)")).tag("optionTab")
+                }
+                Picker(L("Accept full suggestion"), selection: $acceptAllKey) {
+                    Text(L("Right Arrow (→)")).tag("right")
+                    Text(L("Shift-Tab (⇧⇥)")).tag("shiftTab")
+                    Text(L("Off")).tag("off")
+                }
+                if acceptKey == "right" && acceptAllKey == "right" {
+                    Label(L("Accept word and accept full suggestion use the same key; choose different keys."),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
@@ -279,13 +368,25 @@ struct GeneralTab: View {
                 .disabled(!languages.available)
                 .sheet(isPresented: $languages.editing) { LanguagesSheet(model: languages) }
             }
-            Section(L("Proofreading")) {
+            Section(L("Proofreading & Shortcuts")) {
                 Toggle(L("Proofread and rewrite selected text"), isOn: $proofreading)
-                ShortcutRow(title: L("Proofread selection"), model: keys.proofread, other: keys.rewrite, fallback: .defaultProofread)
-                ShortcutRow(title: L("Rewrite selection"), model: keys.rewrite, other: keys.proofread, fallback: .defaultRewrite)
+                ShortcutRow(title: L("Proofread selection"), model: keys.proofread, others: keys.others(excluding: keys.proofread), fallback: .defaultProofread)
+                ShortcutRow(title: L("Rewrite selection"), model: keys.rewrite, others: keys.others(excluding: keys.rewrite), fallback: .defaultRewrite)
+                ShortcutRow(title: L("Quick writing actions"), model: keys.actionsPalette, others: keys.others(excluding: keys.actionsPalette), fallback: ShortcutsModel.defaultActionsPalette)
+                ShortcutRow(title: L("Toggle suggestions"), model: keys.togglePredictions, others: keys.others(excluding: keys.togglePredictions), fallback: .none)
                 Text(L("Proofread fixes typos and grammar; rewrite makes the text clearer. Both keep your meaning. Return replaces the "
                        + "selection, ⌘C copies the result, Esc cancels."))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section(L("Setup & Troubleshooting")) {
+                HStack {
+                    Text(L("Review permissions, shortcuts, and quick tips."))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("Open Welcome Guide…")) {
+                        NotificationCenter.default.post(name: Notification.Name("HomewordShowOnboarding"), object: nil)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -295,8 +396,16 @@ struct GeneralTab: View {
 struct ShortcutRow: View {
     let title: String
     @ObservedObject var model: HotkeyRecorderModel
-    @ObservedObject var other: HotkeyRecorderModel
+    let others: [HotkeyRecorderModel]
     let fallback: Hotkey
+
+    private var warningText: String? {
+        guard model.hotkey.isSet else { return nil }
+        if others.contains(where: { $0.hotkey == model.hotkey }) {
+            return L("Same as another shortcut.")
+        }
+        return model.hotkey.warning(other: .none)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -307,7 +416,7 @@ struct ShortcutRow: View {
                 Button(L("Default")) { model.reset(to: fallback) }
                     .disabled(model.hotkey == fallback)
             }
-            if let w = model.hotkey.warning(other: other.hotkey) {
+            if let w = warningText {
                 Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
             }
         }
@@ -379,10 +488,93 @@ final class AppsModel: ObservableObject {
     }
 }
 
+final class WebsitesModel: ObservableObject {
+    struct Row: Identifiable {
+        let host: String
+        var choice: String          // "auto", a style, or "off"
+        var id: String { host }
+        var automatic: String { Style.forHost(host) ?? "general" }
+        var builtIn: Bool { Style.hosts.contains { $0.0 == host } }
+    }
+    @Published var rows: [Row] = []
+    @Published var selection: String?
+    @Published var newHost = ""
+
+    init() { reload() }
+
+    func reload() {
+        let choices = Style.userHostChoices
+        var hosts = Set(choices.keys)
+        for (h, _) in Style.hosts { hosts.insert(h) }
+        rows = hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .map { Row(host: $0, choice: choices[$0] ?? "auto") }
+    }
+
+    func set(_ host: String, _ choice: String) {
+        var c = Style.userHostChoices
+        let isBuiltIn = Style.hosts.contains { $0.0 == host }
+        if choice == "auto" && isBuiltIn { c[host] = nil } else { c[host] = choice }
+        Style.userHostChoices = c
+        reload()
+    }
+
+    func addFromInput() {
+        let h = Style.normalizeHost(newHost)
+        guard !h.isEmpty else { return }
+        var c = Style.userHostChoices
+        let isBuiltIn = Style.hosts.contains { $0.0 == h }
+        if c[h] == nil && !isBuiltIn { c[h] = "auto" }
+        Style.userHostChoices = c
+        newHost = ""
+        reload()
+        selection = h
+    }
+
+    func removeSelected() {
+        guard let h = selection else { return }
+        var c = Style.userHostChoices
+        c[h] = nil
+        Style.userHostChoices = c
+        reload()
+        selection = nil
+    }
+}
+
+final class AppsTabState: ObservableObject {
+    @Published var mode = "apps"
+}
+
 struct AppsTab: View {
+    @StateObject private var tab = AppsTabState()
     @StateObject private var model = AppsModel()
+    @StateObject private var websites = WebsitesModel()
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("", selection: $tab.mode) {
+                    Text(L("Apps")).tag("apps")
+                    Text(L("Websites")).tag("websites")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+                Spacer()
+            }
+            if tab.mode == "apps" {
+                appsContent
+            } else {
+                websitesContent
+            }
+        }
+        .padding(8)
+        .onAppear {
+            model.reload()
+            websites.reload()
+        }
+    }
+
+    private var appsContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("Homeword picks a writing style for the app you type in, and for web apps in browsers (Gmail is Email, Google Docs is "
                    + "Work documents). Change it per app here, or turn suggestions off for an app."))
@@ -438,16 +630,103 @@ struct AppsTab: View {
                 Text(L("Apps not listed use Automatic.")).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(8)
-        .onAppear { model.reload() }
+    }
+
+    private var websitesContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("Override the writing style for specific websites in browsers, or turn suggestions off on a domain. Subdomains match automatically."))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            List(selection: $websites.selection) {
+                ForEach(websites.rows) { row in
+                    HStack(spacing: 10) {
+                        Image(systemName: "globe")
+                            .frame(width: 22, height: 22)
+                            .foregroundStyle(.secondary)
+                        Text(row.host)
+                        Spacer()
+                        Picker("", selection: Binding(get: { row.choice }, set: { websites.set(row.host, $0) })) {
+                            Text(L("Automatic (%@)", Style.title(row.automatic))).tag("auto")
+                            Divider()
+                            ForEach(Style.all, id: \.self) { Text(Style.title($0)).tag($0) }
+                            Divider()
+                            Text(L("Off")).tag("off")
+                        }
+                        .labelsHidden()
+                        .frame(width: 250, alignment: .trailing)
+                    }
+                    .tag(row.id)
+                }
+            }
+            .listStyle(.bordered(alternatesRowBackgrounds: true))
+            HStack(spacing: 6) {
+                TextField(L("Add domain (e.g. linear.app)"), text: $websites.newHost)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                    .onSubmit { websites.addFromInput() }
+                Button { websites.addFromInput() } label: { Image(systemName: "plus").frame(width: 16, height: 16) }
+                    .disabled(Style.normalizeHost(websites.newHost).isEmpty)
+                    .help(L("Add a website domain"))
+                Button { websites.removeSelected() } label: { Image(systemName: "minus").frame(width: 16, height: 16) }
+                    .disabled(websites.selection.map { Style.userHostChoices[$0] == nil } ?? true)
+                    .help(L("Remove your setting for the selected website (built-in sites go back to Automatic)"))
+                Spacer()
+                Text(L("Websites not listed use Automatic.")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
 // MARK: Statistics
 
 final class StatsModel: ObservableObject {
+    enum Timeframe: String, CaseIterable {
+        case today, week, month, all
+        var title: String {
+            switch self {
+            case .today: return L("Today")
+            case .week: return L("7 days")
+            case .month: return L("30 days")
+            case .all: return L("All time")
+            }
+        }
+        var since: Date? {
+            switch self {
+            case .today: return Calendar.current.startOfDay(for: Date())
+            case .week: return Date().addingTimeInterval(-7 * 86400)
+            case .month: return Date().addingTimeInterval(-30 * 86400)
+            case .all: return nil
+            }
+        }
+    }
+
+    @Published var timeframe: Timeframe = .all { didSet { applyFilter() } }
     @Published var summary = MetricsSummary([])
-    func refresh() { summary = MetricsSummary(Metrics.shared.load()) }
+    private var allEvents: [[String: Any]] = []
+
+    func refresh() {
+        allEvents = Metrics.shared.load()
+        applyFilter()
+    }
+
+    private func applyFilter() {
+        summary = MetricsSummary(MetricsSummary.filter(allEvents, since: timeframe.since))
+    }
+}
+
+struct AcceptanceBar: View {
+    let rate: Double    // 0.0 ... 1.0
+
+    var body: some View {
+        GeometryReader { geo in
+            let clamped = min(max(rate, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.18))
+                Capsule().fill(Color.accentColor).frame(width: geo.size.width * clamped)
+            }
+        }
+        .frame(width: 64, height: 6)
+    }
 }
 
 struct StatsTab: View {
@@ -456,6 +735,20 @@ struct StatsTab: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            HStack {
+                Picker("", selection: $model.timeframe) {
+                    ForEach(StatsModel.Timeframe.allCases, id: \.self) { tf in
+                        Text(tf.title).tag(tf)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 340)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+
             Form {
                 Section(L("Suggestions")) {
                     row(L("Suggestions shown"), "\(s.shown)")
@@ -470,20 +763,36 @@ struct StatsTab: View {
                     row(L("Key → pop-up, p50 / p90"), ms(MetricsSummary.pct(s.latencies, 50)) + " / " + ms(MetricsSummary.pct(s.latencies, 90)),
                         info: L("Time from a key press to the suggestion on screen. p50: half were faster; p90: 9 in 10 were faster."))
                     row(L("Model time, p50"), ms(MetricsSummary.pct(s.models, 50)), info: L("The part of that time the model took to answer (median)."))
+                    if s.sourceTyped > 0 {
+                        row(L("Direct field reads / typed-keys fallback"), "\(s.sourceField) / \(s.sourceTyped)",
+                            info: L("Suggestions read directly from the text field versus reconstructed from keys typed in apps that don't share their text."))
+                    }
                     row(L("Requests with nothing to show / errors"), "\(s.empty) / \(s.errors)",
                         info: L("Requests whose answer had no usable suggestion, and requests that failed (e.g. the engine was not running)."))
                 }
                 if !s.perStyle.isEmpty {
                     Section(L("By writing style")) {
                         ForEach(s.perStyle.sorted { $0.value.shown > $1.value.shown }, id: \.key) { st, v in
-                            row(Style.title(st), L("%d shown, %@ accepted, p50 %@", v.shown, pct(v.accepted, v.shown), ms(MetricsSummary.pct(v.latencies, 50))))
+                            HStack(spacing: 10) {
+                                Text(Style.title(st))
+                                Spacer()
+                                AcceptanceBar(rate: v.shown > 0 ? Double(v.accepted) / Double(v.shown) : 0)
+                                Text(L("%d shown, %@ accepted, p50 %@", v.shown, pct(v.accepted, v.shown), ms(MetricsSummary.pct(v.latencies, 50))))
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
                 if !s.perApp.isEmpty {
                     Section(L("By app")) {
                         ForEach(s.perApp.sorted { $0.value.shown > $1.value.shown }.prefix(8), id: \.key) { app, v in
-                            row(AppInfo.of(app).name, L("%d shown, %@ accepted", v.shown, pct(v.accepted, v.shown)))
+                            HStack(spacing: 10) {
+                                Text(AppInfo.of(app).name)
+                                Spacer()
+                                AcceptanceBar(rate: v.shown > 0 ? Double(v.accepted) / Double(v.shown) : 0)
+                                Text(L("%d shown, %@ accepted", v.shown, pct(v.accepted, v.shown)))
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -536,6 +845,7 @@ final class EngineModel: ObservableObject {
     @Published var stoppedByUser = false
     @Published var apiUp = false
     @Published var contextWindow = 0
+    @Published var modelVariant: String?
     @Published var ax = AX.trusted(prompt: false)
     @Published var port = String(EngineConfig.port)
     @Published var apiPort = String(EngineConfig.apiPort)
@@ -557,6 +867,7 @@ final class EngineModel: ObservableObject {
         s.checkAPI { up, window in
             self.apiUp = up
             if window > 0 { self.contextWindow = window }
+            if let v = s.modelVariant { self.modelVariant = v }
         }
     }
 
@@ -622,6 +933,13 @@ struct EngineTab: View {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
+                if model.modelVariant != nil || model.contextWindow > 0 {
+                    HStack {
+                        Text(L("On-device model"))
+                        Spacer()
+                        Text(modelSummary).foregroundStyle(.secondary)
+                    }
+                }
                 HStack {
                     Text(L("Port"))
                     Spacer()
@@ -637,6 +955,11 @@ struct EngineTab: View {
                     StatusDot(color: model.apiUp ? .green : (model.state == .starting ? .yellow : .red))
                     Text(model.apiUp ? L("Available") : L("Not available")).bold()
                     Spacer()
+                    Menu(L("Copy Snippet")) {
+                        Button(L("Copy curl command")) { copyToClipboard(curlSnippet) }
+                        Button(L("Copy Python (openai SDK) snippet")) { copyToClipboard(pythonSnippet) }
+                    }
+                    .fixedSize()
                 }
                 copyRow(L("Base URL"), baseURL)
                 copyRow(L("Model"), "apple-on-device")
@@ -676,9 +999,56 @@ struct EngineTab: View {
                 }
                 Text(L("Needed to read the text field you type in, see key presses and insert words."))
                     .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text(L("Inspect field detection, engine health, and recent logs."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("Diagnostics…")) {
+                        NotificationCenter.default.post(name: Notification.Name("HomewordShowDiagnostics"), object: nil)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var modelSummary: String {
+        let tokens = model.contextWindow > 0 ? model.contextWindow.formatted(.number.locale(Interface.locale)) : nil
+        switch (model.modelVariant, tokens) {
+        case let (v?, t?): return L("%@ · %@ tokens", v, t)
+        case let (v?, nil): return v
+        case let (nil, t?): return L("%@ tokens", t)
+        case (nil, nil): return ""
+        }
+    }
+
+    private var curlSnippet: String {
+        """
+        curl \(baseURL)/chat/completions \\
+          -H "Content-Type: application/json" \\
+          -d '{
+            "model": "apple-on-device",
+            "messages": [{"role": "user", "content": "Hello!"}]
+          }'
+        """
+    }
+
+    private var pythonSnippet: String {
+        """
+        from openai import OpenAI
+
+        client = OpenAI(base_url="\(baseURL)", api_key="local")
+        resp = client.chat.completions.create(
+            model="apple-on-device",
+            messages=[{"role": "user", "content": "Hello!"}],
+        )
+        print(resp.choices[0].message.content)
+        """
+    }
+
+    private func copyToClipboard(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
     }
 
     private func copyRow(_ label: String, _ value: String) -> some View {
@@ -687,8 +1057,7 @@ struct EngineTab: View {
             Spacer()
             Text(value).font(.system(.body, design: .monospaced)).textSelection(.enabled)
             Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(value, forType: .string)
+                copyToClipboard(value)
             } label: { Image(systemName: "doc.on.doc") }
                 .buttonStyle(.borderless)
                 .help(L("Copy"))
