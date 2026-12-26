@@ -5,40 +5,47 @@
 Homeword is a menu bar app that suggests your next words and proofreads selected text in every app. It uses only Apple's
 on-device model through the local engine, so your words never leave home (the Mac).
 
-- **Next-word suggestions**: while you type, a small pop-up below (or next to) the text cursor shows the next words. **Tab** inserts
-  the next word (the highlighted one), **Esc** dismisses, typing the suggestion's next letters keeps it, anything else asks again.
-  Same interaction as `pred try` and the agent integrations.
+- **Next-word suggestions**: while you type, a small pop-up below (or next to) the text cursor shows the next words, with
+  configurable text size (Small, Normal, Large) and a smooth fade. **Tab** inserts the next word (the highlighted one; configurable
+  to Tab, →, or ⌥Tab), **→** inserts the whole suggestion (configurable to →, ⇧Tab, or Off), **Esc** dismisses, typing the
+  suggestion's next letters keeps it, anything else asks again. Same interaction as `pred try` and the agent integrations, plus an
+  in-memory LRU cache for exact text and delayed continuation prefetching (on the same stream, so keystrokes cancel it for free).
 - **Writing styles**: the prompt follows where you type: Chat in Messages or Slack, Email in Mail or Gmail, Work documents in Pages,
-  Word or Google Docs, Academic in Overleaf, Code in Xcode or VS Code, General elsewhere. Adjustable per app; Off turns suggestions
-  off for an app.
-- **Proofreading**: select text and press **⌃⌥P** to fix typos, spelling, grammar and punctuation, or **⌃⌥R** to rewrite it more
-  clearly (shortcuts configurable). Both keep the meaning and intent. A panel next to the selection shows the changes (removed
-  words struck through, new ones in green) or the clean result, and scrolls for long texts. **Return** replaces the selection,
-  **⌘C** copies the result, **Esc** cancels. The app being edited keeps its undo. A warning appears when a paragraph came back much
-  shorter than it was (the model dropped something): check before replacing. Long texts take about 1 s per paragraph.
-- **Prompts you can tune**: every prompt (one per writing style, proofread, rewrite) is editable, instructions and examples, with
-  token counts, a benchmark on built-in test cases (viewable) and your own, compared with the default, and the last 20 saved
-  versions.
+  Word or Google Docs, Academic in Overleaf, Code in Xcode or VS Code, General elsewhere. Adjustable per app and per website; Off
+  turns suggestions off for an app or site, and the menu bar lets you override the active app's style on the fly.
+- **Proofreading & writing actions**: select text and press **⌃⌥P** to fix typos, spelling, grammar and punctuation, **⌃⌥R** to
+  rewrite it more clearly, or **⌃⌥Space** for the Quick Writing Actions floating palette (**Proofread**, **Rewrite**, **Shorter**,
+  **Formal**, **Friendly**; shortcuts configurable). A panel next to the selection streams progress paragraph by paragraph, lets you
+  switch modes in-panel (with a per-session cache), click any change in the diff to revert or re-apply it, or switch to an editable
+  Result view (**⌘Return** replaces from the editor; **Return** replaces from the diff view, **⌘C** copies, **Esc** cancels). The
+  app being edited keeps its undo. A warning appears when a paragraph came back much shorter than it was (the model dropped
+  something): check before replacing. Long texts take about 1 s per paragraph.
+- **Prompts you can tune**: every prompt (one per writing style, plus Proofread, Rewrite, Shorter, Formal, Friendly) is editable,
+  instructions and examples, with token counts, a live "Try this prompt" playground, a benchmark on built-in test cases (viewable)
+  and your own compared with the default, and the last 20 saved versions.
 - **Languages**: suggestions come in the language you are typing, out of the ones you write in (any of the 16 languages of
   Apple's on-device model; by default your system's language). The interface is in those languages too.
-- **Statistics** for improving it: latency, acceptance, keystrokes saved, per writing style and app, proofreading outcomes. Counts
-  and timings only, never text.
+- **Statistics** for improving it: timeframe filters (Today, 7 days, 30 days, All time), acceptance-rate bars, direct vs typed-keys
+  breakdown, latency, keystrokes saved, per writing style and app, and proofreading outcomes. Counts and timings only, never text.
+- **Welcome Guide & Diagnostics**: a first-run Welcome Guide walks through Accessibility and macOS inline predictions with an
+  interactive live typing and proofreading sandbox; an in-app Diagnostics window shows permissions, engine health and per-app field
+  read outcomes.
 
 The app is UI only, with no prediction or proofreading logic. It calls the engine: ghostd, the policies' HTTP server on
-`127.0.0.1:47321` (`/predict`, `/warm`, `/proofread`, `/prompts`, `/tokens`, `/bench`, `/history`, `/suite`, `/cases`,
-`/settings`, `/health`), which uses predictd ([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)). It starts ghostd when no ghostd
-answers: the one inside the app in a release build, the repo's in a development build.
+`127.0.0.1:47321` (`/predict`, `/warm`, `/proofread`, `/proofread/stream`, `/prompts`, `/prompts/test`, `/tokens`, `/bench`,
+`/history`, `/suite`, `/cases`, `/settings`, `/health`), which uses predictd ([docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)). It
+starts ghostd when no ghostd answers: the one inside the app in a release build, the repo's in a development build.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 flowchart LR
     subgraph app["Homeword.app"]
-        tap["key tap<br/>sees keys, consumes Tab, Esc, shortcuts"]
+        tap["key tap<br/>sees keys, consumes accept keys, Esc, shortcuts"]
         ax["Accessibility<br/>text before the caret, caret rect,<br/>selection, page host in browsers"]
-        sty["writing style<br/>per app, per web app"]
-        pop["suggestion pop-up"]
-        proof["proofread panel"]
-        set["Settings<br/>apps, prompts, benchmark, engine"]
+        sty["writing style<br/>per app, per website"]
+        pop["suggestion pop-up<br/>LRU cache, prefetch"]
+        proof["proofread panel<br/>and actions palette"]
+        set["Settings, Welcome Guide,<br/>Diagnostics"]
         met["metrics.jsonl"]
     end
     srv["ghostd :47321<br/>the policies over HTTP"]
@@ -49,7 +56,7 @@ flowchart LR
     srv --> pop
     ax -->|"selection"| srv
     srv --> proof
-    set -->|"prompts, benchmarks, stop"| srv
+    set -->|"prompts, test, benchmarks, stop"| srv
     app -.->|"starts it if no ghostd answers"| srv
     pop --> met
     proof --> met
@@ -67,7 +74,7 @@ app/release.sh                            # a self-contained app in dist/Homewor
 
 Needs macOS 27+ and the Xcode command line tools, the same as predictd. The app starts the engine itself (the `ghostd` of the repo
 it was built in, or the one inside the app in a release build) when it is not running, unless you stopped it in Settings → Engine.
-To start Homeword at login, add it in System Settings → General → Login Items.
+Turn on **Launch at Login** in Settings → General to start Homeword automatically when you log in.
 
 **Releases.** `app/release.sh` (from a committed tree) builds the engine and the app, copies the engine into the app
 (`Contents/Resources/engine`: ghostd, predictd, predictd.json and the prompt and benchmark JSON files, in the repo's layout), signs
@@ -90,10 +97,11 @@ to an older signature: remove it (–), or `tccutil reset Accessibility dev.home
 Monitoring, event posting). If Accessibility is allowed but the menu says "Keyboard: blocked", also allow the app in Privacy &
 Security → Input Monitoring.
 
-**No suggestions in one app.** `~/Library/Application Support/Homeword/fields.json` shows, per app, the outcome of the last read of
-the field being typed in (`ok`, `not a text field`, `no caret`, `selection`, `unreadable`, ...) and the shape of the focused element:
-its role, subrole and the names of its Accessibility attributes. Names only, never text. Type in the app, then compare its entry
-with one that works.
+**No suggestions in one app.** Open **Diagnostics…** from the menu bar (or Settings → Engine) to inspect permissions, engine
+health, and per-app field read outcomes in one place. The underlying file `~/Library/Application Support/Homeword/fields.json`
+records, per app, the outcome of the last read of the field being typed in (`ok`, `not a text field`, `no caret`, `selection`,
+`unreadable`, ...) and the shape of the focused element: its role, subrole and the names of its Accessibility attributes. Names
+only, never text. Type in the app, then compare its entry with one that works.
 
 **macOS inline predictions.** macOS shows its own inline predictive text in many apps. With both on you see two suggestions, and Tab
 may go to either. Turn off System Settings → Keyboard → Text Input → "Show inline predictive text", or Homeword's suggestions.
@@ -114,51 +122,57 @@ is restored) where that is not exposed. Replace pastes the result, so it works w
 
 Terminals and password managers are Off by default: shells have their own completion and Tab.
 
-## Settings
+## Menu bar and Settings
 
-Menu → Settings… (⌘,) opens one window with five tabs.
+The menu bar lets you toggle suggestions, **Pause Suggestions** for 15 minutes or 1 hour (and **Resume** while paused), switch the
+active app's writing style directly from an **Active app** submenu, trigger **Proofread Selection**, **Rewrite Selection** or
+**Writing Actions…**, and open **Statistics…**, **Settings…**, **Diagnostics…** or **Welcome Guide…**.
 
-**General.** Suggest while typing (also in the menu); pop-up position (below or next to the cursor); words to suggest (1-10, 5 by
-default: an engine setting, so `pred` and the agent integrations follow it; it fills `{words}` in the prompts; a line
-below shows the latency effect against 5 words, about 16 ms per output token); start after N characters (3); a space after a word
-taken with Tab (on); suggest in apps whose text can't be read, from the keys typed since the last click (on); Chrome-based browsers
-and Electron apps (on). Languages: Homeword's language (the system's, or one of the 17 it is translated into; it applies after a
-restart, which a button next to it does); the languages you write in, chosen in a list of the model's languages (an engine
-setting, `languages`: the engine detects which of them you are typing, among those only, which keeps it from mixing up close
-languages such as Danish and Norwegian; by default the system's language, or English). Proofread and rewrite selected text (on),
-with a shortcut recorder for each: click, press a combination with ⌘, ⌃ or ⌥ (Esc cancels, Delete removes the shortcut). A warning
-shows when both are the same or the combination is a plain ⌘ shortcut that apps use.
+Menu → Settings… (⌘,) opens a resizable window with five tabs.
 
-**Apps.** Every app with a built-in style that is installed, plus the apps you added (+: a running app, or Choose…). Per app:
-Automatic (the built-in style, shown in brackets), a style, or Off. − removes your setting. In browsers, Automatic means the web
-app's style by host name (Gmail → Email, Slack → Chat, Google Docs and Notion → Work documents, Overleaf → Academic, GitHub →
-Code); the host is used in memory only. Built-in tables: `Sources/Styles.swift`.
+**General.** Launch at Login (`SMAppService.mainApp`); Suggest while typing (with an optional global Toggle Suggestions shortcut);
+accept-word key (`Tab`, `→`, or `⌥Tab`) and accept-all key (`→`, `⇧Tab`, or `Off`); pop-up position (below or next to the cursor)
+and text size (`Small`, `Normal`, `Large`); words to suggest (1-10, 5 by default: an engine setting, so `pred` and the agent
+integrations follow it; it fills `{words}` in the prompts; a line below shows the latency effect against 5 words, about 16 ms per
+output token); start after N characters (3); a space after a word taken with Tab (on); suggest in apps whose text can't be read,
+from the keys typed since the last click (on); Chrome-based browsers and Electron apps (on). Languages: Homeword's language (the
+system's, or one of the 17 it is translated into; it applies after a restart, which a button next to it does); the languages you
+write in, chosen in a list of the model's languages (an engine setting, `languages`: the engine detects which of them you are
+typing, among those only, which keeps it from mixing up close languages such as Danish and Norwegian; by default the system's
+language, or English). Proofreading and writing actions (on), with a shortcut recorder for Proofread (⌃⌥P), Rewrite (⌃⌥R) and
+Writing Actions (⌃⌥Space): click, press a combination with ⌘, ⌃ or ⌥ (Esc cancels, Delete removes the shortcut). A warning shows
+when two shortcuts match or the combination is a plain ⌘ shortcut that apps use.
+
+**Apps.** An **Apps | Websites** switcher. **Apps** lists every app with a built-in style that is installed, plus apps you added
+(+: a running app, or Choose…): Automatic (the built-in style, shown in brackets), a style, or Off (− removes your setting).
+**Websites** lets you add per-domain writing style rules (`hostStyles`) that override the built-in web app table in browsers
+(Gmail → Email, Slack → Chat, Google Docs and Notion → Work documents, Overleaf → Academic, GitHub → Code); the host is used in
+memory only. Built-in tables: `Sources/Styles.swift`.
 
 **Prompts.** A list of the prompts: Suggestions (General, Chat, Email, Work documents, Academic, Code) and Proofreading (Proofread,
-Rewrite); a dot marks your version. For the selected one:
+Rewrite, Shorter, Formal, Friendly); a dot marks your version. Each prompt is organized into three sub-tabs:
 
-- Instructions, and the examples in a two-box editor: typed text on the left, its continuation on the right, paired by line
-  number (line 3 left goes with line 3 right). Both boxes have the same height, scroll together and show line numbers; the line
+- **Editor**: instructions, and the examples in a two-box editor: typed text on the left, its continuation on the right, paired by
+  line number (line 3 left goes with line 3 right). Both boxes have the same height, scroll together and show line numbers; the line
   being edited is highlighted and underlined in both. Spaces at the start or end of a line are shaded, because they matter. Up to 12
   examples; the model imitates them more than the instructions. In suggestion prompts `{words}` becomes the number of words to
-  suggest, and a continuation starts with the rest of an unfinished word (no space), or a space after a whole word.
-- Examples count, characters, tokens of the instructions and of the whole prompt as sent, and its cost: about 0.55 ms per token
-  on every request.
-- Save (⌘S) applies it to the next request; Revert drops unsaved edits; Reset to Default restores the shipped prompt.
-- **Your test cases**: the same two-box editor (typed text | what comes next; for proofreading, text | corrected text). Saved per
-  prompt as you type, on this Mac, outside the repo.
-- **Benchmark**: the built-in test cases (200 texts from `bench/cases.json` and `bench/styles.json`, at least 25 per category), each
-  tagged with a category: Chat, Email, Work documents, Academic, Code, General, Terminal, and 10 texts per language you write in
-  besides English (`bench/languages.json`). View… opens them read-only, per category
-  (typed text | what comes next, the same paired view as the editors). A case that shares text with one of the prompt's examples is
-  left out (a note says how many, and the viewer marks its line): it would test recall, not prediction. Run Full Benchmark runs the
-  draft (or the saved prompt) on all of them plus your cases; Run Your Cases runs only yours; Run Default runs the shipped prompt
-  for comparison. A progress bar counts the cases (a full run takes about a minute; suggestions pause meanwhile). It runs with your
-  settings, so words to suggest changes the numbers. The results table has a row per category, All categories, and Your cases as its
-  own row: cases, next word right, words right (mean matching leading words), word completions right, shown and latency p50, with
-  the difference to the default prompt in green or red. Proofreading: fully corrected and word match on 12 sentences with known
-  mistakes; rewriting: length and latency only.
-- **Saved versions**: the last 20 per prompt, with their benchmark results. Load puts one back in the editor.
+  suggest, and a continuation starts with the rest of an unfinished word (no space), or a space after a whole word. Below the
+  editor: examples count, characters, tokens of the instructions and of the whole prompt as sent, and its cost (~0.55 ms per token
+  on every request); Save (⌘S), Revert and Reset to Default; and a live **Try this prompt** playground (`POST /prompts/test`) to
+  test your draft on a sample input without saving or disturbing the active prompt.
+- **Benchmark & Cases**: **Your test cases** in the same two-box editor (typed text | what comes next; for proofreading, text |
+  expected output), saved per prompt as you type, outside the repo; plus the **Benchmark** on the built-in test cases (200 texts
+  from `bench/cases.json` and `bench/styles.json`, at least 25 per category: Chat, Email, Work documents, Academic, Code, General,
+  Terminal, plus 10 texts per language you write in besides English from `bench/languages.json`). View… opens them read-only, per
+  category. A case that shares text with one of the prompt's examples is left out (a note says how many, and the viewer marks its
+  line): it would test recall, not prediction. Run Full Benchmark runs the draft (or the saved prompt) on all of them plus your
+  cases; Run Your Cases runs only yours; Run Default runs the shipped prompt for comparison. A progress bar counts the cases (a
+  full run takes about a minute; suggestions pause meanwhile). It runs with your settings, so words to suggest changes the numbers.
+  The results table has a row per category, All categories, and Your cases as its own row: cases, next word right, words right
+  (mean matching leading words), word completions right, shown and latency p50, with the difference to the default prompt in green
+  or red. Proofreading: fully corrected and word match on 12 sentences with known mistakes; rewriting and tone modes: length and
+  latency only.
+- **History**: the last 20 saved versions per prompt, with their benchmark results. Load puts one back in the editor.
 - An ⓘ next to each section and column name explains it when the pointer rests on it (also on the Statistics tab).
 
 Every suggestion type has its own examples, chosen on separate tuning cases and checked on the benchmark (bench/RESULTS.md):
@@ -169,15 +183,16 @@ Prompts and history are kept by the engine in `~/.config/homeword/` (`prompts.js
 repo, so `pred try` and the agent integrations use them too; your test cases are in `test-cases.json` there. Results from an
 older version of the built-in cases are not shown (they are not comparable).
 
-**Statistics.** Suggestions shown and accepted, words, keystrokes saved, key → pop-up latency, by writing style and by app, and
+**Statistics.** Timeframe picker (`Today`, `7 days`, `30 days`, `All time`), suggestions shown and accepted with acceptance-rate
+bars, words, keystrokes saved, key → pop-up latency, direct vs typed-keys source breakdown, by writing style and by app, and
 proofreading outcomes. Reveal the file, Reset, Refresh.
 
-**Engine.** A colored dot: green running, yellow starting or stopping, red stopped. Start, Stop and Restart. After Stop, suggestions
-and proofreading pause and the app does not restart the engine until Start. The engine's port (47321) and the OpenAI-compatible
-API's (47320) can be changed: Apply and Restart saves them to `~/.config/homeword/config.json` (`serverPort`) and
-`predictd.json` (`httpPort`), which `pred` reads too (the pi and Claude Code integrations have their own port setting). The API
-section shows the base URL, model and key to copy into other apps, and its own status dot. Permissions shows the Accessibility
-state.
+**Engine.** A colored dot: green running, yellow starting or stopping, red stopped, along with the active on-device model variant.
+Start, Stop and Restart. After Stop, suggestions and proofreading pause and the app does not restart the engine until Start. The
+engine's port (47321) and the OpenAI-compatible API's (47320) can be changed: Apply and Restart saves them to
+`~/.config/homeword/config.json` (`serverPort`) and `predictd.json` (`httpPort`), which `pred` reads too (the pi and Claude Code
+integrations have their own port setting). The API section shows the base URL, model and key, a **Copy Snippet** menu (`curl` or
+Python SDK), and its own status dot. Permissions shows the Accessibility state, with a **Diagnostics…** button.
 
 ## Metrics
 
@@ -200,19 +215,22 @@ Tab presses.
 
 | File | What |
 |---|---|
-| `Sources/App.swift` | entry, menu bar item and menu, shortcuts, permissions, the Settings window |
-| `Sources/SettingsView.swift` | the Settings tabs: General, Apps, Statistics, Engine |
-| `Sources/PromptsView.swift` | the Prompts tab: editor, token counts, test cases, benchmark per category, saved versions |
+| `Sources/App.swift` | entry, menu bar item and menu (active app style override, pause/resume), shortcuts, permissions, the Settings window |
+| `Sources/SettingsView.swift` | the Settings tabs: General (Launch at Login, accept keys, pop-up size), Apps & Websites, Statistics (timeframes, bars), Engine (model variant, API snippets) |
+| `Sources/PromptsView.swift` | the Prompts tab: Editor (with live test playground), Benchmark & Cases, and History sub-tabs |
 | `Sources/PairedLinesEditor.swift` | the two-box, line-paired editor (examples and test cases) |
-| `Sources/Styles.swift` | writing styles: built-in tables by bundle ID and web host, the user's choices |
+| `Sources/Styles.swift` | writing styles: built-in tables by bundle ID and web host, user app and website (`hostStyles`) choices |
 | `Sources/Hotkeys.swift` | shortcuts: matching, display, the recorder |
-| `Sources/Predictor.swift` | the suggestion loop: read the field, pick the style, ask, check the text is unchanged, show, follow, accept |
-| `Sources/SuggestionPanel.swift` | the pop-up: a borderless panel that never takes focus |
-| `Sources/Proofreader.swift` | selection → `/proofread` → the diff panel → paste |
+| `Sources/Predictor.swift` | the suggestion loop: read the field, pick the style, LRU cache & continuation prefetch, ask, check unchanged, show, follow, accept, snooze |
+| `Sources/SuggestionPanel.swift` | the pop-up: a borderless panel that never takes focus, configurable text size and fade |
+| `Sources/Proofreader.swift` | selection → `/proofread/stream` → streaming diff panel (mode switcher, clickable per-change toggles, editable Result) → paste |
+| `Sources/ActionsPalette.swift` | Quick Writing Actions floating palette (`⌃⌥Space`) for picking any proofreading or tone mode |
+| `Sources/OnboardingView.swift` | first-run Welcome Guide with interactive live typing and proofreading sandbox |
+| `Sources/DiagnosticsView.swift` | in-app Diagnostics & Troubleshooting window (permissions, engine health, per-app field reads) |
 | `Sources/AX.swift` | Accessibility: focused field, text before the caret, caret rect, selection, a browser page's host |
 | `Sources/Input.swift` | the key tap, synthetic typing (tagged so the tap ignores it), pasteboard save and restore |
-| `Sources/Services.swift` | preferences and migration, the engine client: requests, health, start/stop, ports |
-| `Sources/Metrics.swift` | the metrics file and the summary |
+| `Sources/Services.swift` | preferences and migration, the engine client: requests, health, model variant, start/stop, ports |
+| `Sources/Metrics.swift` | the metrics file, timeframe filtering and the summary |
 | `Sources/Localization.swift` | `L()`: every text in the interface language; Homeword's language setting |
 | `Localization/` | the translations (`<language>.lproj`: `Localizable.strings`, plural forms in `Localizable.stringsdict`) and `strings.py`, which checks them |
 
@@ -238,7 +256,10 @@ open app/build/Homeword.app --args -show prompts -infoTip "How often"  # opens t
 open app/build/Homeword.app --args -show prompts -pairedHighlight 2    # line 3 of the paired editors shown as current
 open app/build/Homeword.app --args -show general -languagesSheet 1    # the list of languages you write in
 open app/build/Homeword.app --args -show general -inlinePrediction 1  # as if macOS inline predictive text were on
-open app/build/Homeword.app --args -demoProofread file.txt [-demoMode rewrite]   # the panel on a file's text; Replace is off
+open app/build/Homeword.app --args -demoProofread file.txt [-demoMode rewrite]   # the panel on a file's text (fix|rewrite|concise|formal|friendly); Replace is off
+open app/build/Homeword.app --args -showOnboarding 1                  # opens the first-run Welcome Guide
+open app/build/Homeword.app --args -showDiagnostics 1                 # opens the Diagnostics window
+open app/build/Homeword.app --args -demoPalette 1                     # opens the Writing Actions palette in demo mode
 ```
 
 ## Interface languages
@@ -254,7 +275,6 @@ the app in a language without changing the setting: `open app/build/Homeword.app
 ## Known limits
 
 - Prototype. Single-line `NSTextField`s in some apps report no caret rect: the pop-up sits under the field.
-- Proofreading a long text shows a spinner until all paragraphs are done (about 1 s each); no progress per paragraph yet.
 - Synthetic typing goes to the focused app. If focus moves between the Tab press and the insertion, the word lands there.
 - Every writing style has its own prompt, so the first keystroke after switching to another style is ~70 ms slower; switching apps
   warms it in advance. After a proofread, the first keystroke is slower once too.

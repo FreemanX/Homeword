@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph policy["Policies"]
         direction LR
-        gd["<b>ghostd</b>, HTTP 127.0.0.1:47321<br/>typing prediction: prompts per writing style, trim, assemble<br/>proofreading: fix, rewrite, word diff<br/>user prompts, benchmarks"]
+        gd["<b>ghostd</b>, HTTP 127.0.0.1:47321<br/>typing prediction: prompts per writing style, trim, assemble<br/>proofreading: fix, rewrite, concise, formal, friendly, word diff<br/>user prompts, live test, benchmarks"]
         other["other policies<br/>future"]:::future
     end
     subgraph mech["Mechanism"]
@@ -266,9 +266,10 @@ flowchart LR
   profiles again.
 - **Profiles** are named by a hash of their content (`ghost-` + 8 hex digits of a SHA-1), so an unchanged prompt keeps its name
   and predictd's warm session across restarts, and any change (a user's prompt, `words`) is a new profile.
-- **Routes**: `/predict`, `/warm` (typing), `/proofread`, the prompt routes (`/prompts`, `/history`, `/tokens`, `/bench`, `/suite`,
-  `/cases`, `/settings`, below), `/health`, `/config` (the knobs in effect), `/request` (the profile and `generate` request a
-  prediction would use, without running it), `/shutdown`. The full list is at the top of `ghost/main.swift`.
+- **Routes**: `/predict`, `/warm` (typing), `/proofread`, `/proofread/stream`, the prompt routes (`/prompts`, `/prompts/test`,
+  `/history`, `/tokens`, `/bench`, `/suite`, `/cases`, `/settings`, below), `/health`, `/config` (the knobs in effect), `/request`
+  (the profile and `generate` request a prediction would use, without running it), `/shutdown`. The full list is at the top of
+  `ghost/main.swift`.
 - **Flags**: `--port N` (0 = a free port, named in the ready line on stdout), `--socket` (predictd's), `--config JSON` (knob
   overrides), `--no-user` (ignore the user's overrides and prompts: benchmarks), `--quiet`; `--selftest` runs the pure functions on
   JSON lines without a model (`Selftest.swift`, for checks such as `bench/check_cases.py`).
@@ -396,36 +397,42 @@ ghost/config.json for one request; `language`: the text's language, instead of d
 
 ## The proofreading policy
 
-`ghost/Proofread.swift` fixes (`mode: "fix"`: spelling, typos, grammar, punctuation, as few changes as possible) or rewrites
-(`mode: "rewrite"`: clearer, same meaning, intent, tone and about the same length) a text. It is an occasional policy, so it does
-not pin: one profile per mode (instructions + 2-3 examples from `ghost/proofread.json`, about 200-250 tokens), registered on first
-use. The first request after typing pays an uncached prefix, and the typing profile pays one on the next keystroke. A text is
-proofread **one paragraph per request** (paragraphs are separated by blank lines): asked for a whole text with a repeated passage,
-the model returned the first copy only, and a long text could hit the token cap. Paragraph requests share the cached prefix, so
-the total time stays the same.
+`ghost/Proofread.swift` transforms a text in one of five modes from `ghost/proofread.json`: `fix` (spelling, typos, grammar,
+punctuation, as few changes as possible), `rewrite` (clearer, same meaning, intent, tone and about the same length), `concise`
+(Shorter: tighten wording and remove filler), `formal` (Formal: clear, professional, polite tone) and `friendly` (Friendly: warmer,
+natural, approachable tone). It is an occasional policy, so it does not pin: one profile per mode (instructions + 2-3 examples,
+about 200-250 tokens), registered on first use. The first request after typing pays an uncached prefix, and the typing profile pays
+one on the next keystroke. A text is proofread **one paragraph per request** (paragraphs are separated by blank lines): asked for a
+whole text with a repeated passage, the model returned the first copy only, and a long text could hit the token cap. Paragraph
+requests share the cached prefix, so the total time stays the same.
 
 | Step | What happens |
 |---|---|
 | 1 check | empty text answers unchanged; a paragraph over `proofreadMaxInputTokens` (estimated), or longer than fits the model's window with its answer, is refused |
 | 2 ask | per paragraph: `generate` on the mode's profile with the paragraph as the prompt, greedy, `maxTokens` ≈ 1.6 × its tokens + 40 |
 | 3 clean | drop a preamble ("Here is the corrected text:") and quotes the model added; keep the original whitespace around each paragraph |
-| 4 check | warn when a paragraph comes back much shorter (under 80% for fix, 40% for rewrite) or was cut by the token cap |
+| 4 check | warn when a paragraph comes back much shorter (under 80% for `fix`, 25% for `concise`, 40% for `rewrite`/`formal`/`friendly`) or was cut by the token cap |
 | 5 diff | a word-level edit script for display |
 
 `POST 127.0.0.1:47321/proofread` with `{"text": "...", "mode": "fix"}` answers `text`, `changed`, `changes` (`[{"op": "equal" |
 "replace" | "insert" | "delete", "a": old, "b": new}]`), `truncated` (the answer hit the token cap), `timing` (`model_ms`,
-`total_ms`), `tokens`, `paragraphs` and `warnings` (show them before replacing). A refusal answers `ok: false` with `error: "the
-model declined this text"`. A paragraph takes about 0.5-1 s (a 4-paragraph, 180-word email: 3.6 s).
+`total_ms`), `tokens`, `paragraphs` and `warnings` (show them before replacing). `POST 127.0.0.1:47321/proofread/stream` takes the
+same body and streams NDJSON (`Content-Type: application/x-ndjson`) with live paragraph progress: `{"type": "start", "total": N}`,
+then `{"type": "progress", "done": i, "total": N, "text": partial}` after each paragraph, and finally `{"type": "done", ...}`
+carrying the full `/proofread` result. A refusal answers `ok: false` with `error: "the model declined this text"`. A paragraph takes
+about 0.5-1 s (a 4-paragraph, 180-word email: 3.6 s).
 
 ### User prompts, history and benchmarks
 
 Every prompt (instructions and examples) can be replaced per user (`ghost/Prompts.swift`), in files outside the repo
-(`~/.config/homeword/`): `predict-<style>` for each writing style, `proofread-fix`, `proofread-rewrite`.
+(`~/.config/homeword/`): `predict-<style>` for each writing style, and `proofread-<mode>` (`proofread-fix`, `proofread-rewrite`,
+`proofread-concise`, `proofread-formal`, `proofread-friendly`).
 
 | Endpoint | What |
 |---|---|
 | `GET /prompts` | every prompt: the one in use, the shipped one, whether it is the user's, its hash, the benchmark results of both, a note |
 | `POST /prompts` | `{"name", "prompt": {"instructions", "examples"}}` saves the user's version and a history entry (last 20 per prompt); `{"name", "reset": true}` restores the shipped one |
+| `POST /prompts/test` | `{"name", "prompt"?, "text", "app"?, "language"?}` runs a single prediction or proofread using the draft (or current) prompt on a `prompt-test` stream without saving or disturbing the pinned profile |
 | `GET /history?name=` | the saved versions, newest first, each with its benchmark result |
 | `POST /tokens` | `{"name", "prompt"?}`: tokens of the instructions and of the whole prompt as sent (a probe profile), and the estimated cost per request (~0.55 ms per cached token) |
 | `POST /bench` | `{"name", "prompt"?, "scope": "all" \| "user"}`: starts a job that runs the prompt (default: the one in use) on the benchmark suite and the user's cases (`all`), or on the user's cases only (`user`), with an unpinned profile, then gives the cache back to the pinned prompt; answers `{"job"}` |

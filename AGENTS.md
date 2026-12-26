@@ -23,15 +23,17 @@ proofreading of the selection).
   docs/OPENAI.md). The context window depends on the Mac (8192 or 4096 tokens: `predictd --model`, `ping`).
 - **Policy** `ghost/` → `./ghostd` (Swift, a second binary): the typing predictor and the proofreader, and their HTTP server for
   every app. `Policy.swift` (a profile per writing style: general from `prompt.json`, the others from `styles.json`; trim,
-  generate, assemble, warm), `Proofread.swift` (fix or rewrite a text, per paragraph, word diff; prompts in `proofread.json`),
+  generate, assemble, warm), `Proofread.swift` (fix, rewrite, concise, formal or friendly, per paragraph with progress callbacks,
+  word diff; prompts in `proofread.json`),
   `Prompts.swift` (the user's prompts, history and benchmark results, in `~/.config/homeword/`), `Language.swift` (the user's
   writing languages: detection among them, how a request names one, its spell checker), `Evaluate.swift` (scoring,
   per-style benchmarks), `Predictd.swift` (predictd client, starts it), `PyCompat.swift` (string, JSON and hash helpers),
   `main.swift` (startup: flags, the port, predictd; the route list in its header) and `Routes.swift` (HTTP `127.0.0.1:47321`:
-  `/predict`, `/warm`, `/proofread`, `/prompts`, `/history`, `/tokens`, `/bench`, `/suite`, `/cases`, `/settings`, `/config`,
-  `/request`, `/health`, `/shutdown`; the predictd connection pool), `Selftest.swift` (`ghostd --selftest`: the
-  pure functions on JSON lines, no model), `config.json` (knobs; user overrides in `~/.config/homeword/config.json`). The policy was
-  first written in Python; the Swift port gives identical answers (checked function by function and over HTTP on the whole suite).
+  `/predict`, `/warm`, `/proofread`, `/proofread/stream`, `/prompts`, `/prompts/test`, `/history`, `/tokens`, `/bench`, `/suite`,
+  `/cases`, `/settings`, `/config`, `/request`, `/health`, `/shutdown`; the predictd connection pool), `Selftest.swift`
+  (`ghostd --selftest`: the pure functions on JSON lines, no model), `config.json` (knobs; user overrides in
+  `~/.config/homeword/config.json`). The policy was first written in Python; the Swift port gives identical answers (checked
+  function by function and over HTTP on the whole suite).
 - `bin/pred`: CLI, a client of ghostd (Python, standard library only, like the benchmarks: developer tools, not shipped).
   `pred try` (interactive line editor, Enter = new round with stats), `pred ask`, `pred serve` (runs ghostd), `pred
   start|stop|status` (ghostd + predictd).
@@ -50,13 +52,20 @@ proofreading of the selection).
 - `app/`: Homeword, menu bar Mac app (Swift, AppKit + SwiftUI, `app/build.sh`, bundle ID `dev.homeword.app`; it runs ghostd from
   the repo, or from inside the app in a release build: `app/release.sh` packages a self-contained app in a disk image for GitHub
   releases, ad-hoc signed, no Python). Accessibility reads the focused field, caret and a browser page's host, a session event tap
-  sees keys (consumes Tab/Esc while a suggestion shows, and the configurable proofread/rewrite shortcuts), a non-activating panel
-  shows the suggestion. Settings: General, Apps (style per app), Prompts (editor, benchmark, history), Statistics, Engine. Metrics
-  in `~/Library/Application Support/Homeword/metrics.jsonl`: counts and timings only, never text. Keep it that way. User-facing
-  text avoids internal terms (policy, profile, predictd): say engine, writing style, prompt. Every user-facing text goes through
-  `L("English text", args...)` and is translated into 16 languages (`app/Localization/`; after adding or changing one, translate
-  it everywhere and run `python3 -I app/Localization/strings.py`). Design notes: `app/DESIGN.md`. Icons:
-  `app/Icon/*.svg`, rendered by `build.sh` with AppKit.
+  sees keys (consumes configurable accept-word/accept-all keys and Esc while a suggestion shows, plus configurable proofread, rewrite,
+  writing-actions palette `⌃⌥Space` and toggle-suggestions shortcuts), a non-activating panel shows the suggestion (configurable
+  size, smooth fade; in-memory LRU cache + delayed continuation prefetch). The proofread panel streams paragraph progress, switches
+  modes (`fix`/`rewrite`/`concise`/`formal`/`friendly`) with a session cache, supports clickable per-change diff toggles and an
+  editable Result view (`⌘Return` to replace). Menu bar has active app style quick override, Pause (15 min / 1 hr) + Resume,
+  Writing Actions…, Diagnostics… (`DiagnosticsView.swift`) and Welcome Guide… (`OnboardingView.swift`, with live typing/proofread
+  sandbox). Resizable Settings: General (Launch at Login, accept keys, pop-up size), Apps & Websites (`hostStyles`), Prompts
+  (Editor with live test playground, Benchmark & Cases, History), Statistics (timeframe picker, acceptance bars, direct vs
+  typed-keys), Engine (active model variant, Copy Snippet menu, Diagnostics). Metrics in
+  `~/Library/Application Support/Homeword/metrics.jsonl`: counts and timings only, never text. Keep it that way. User-facing text
+  avoids internal terms (policy, profile, predictd): say engine, writing style, prompt. Every user-facing text goes through
+  `L("English text", args...)` and is translated into 16 languages (`app/Localization/`; after adding or changing one, translate it
+  everywhere and run `python3 -I app/Localization/strings.py`). Design notes: `app/DESIGN.md`. Icons: `app/Icon/*.svg`, rendered by
+  `build.sh` with AppKit.
 
 ## Build and run
 
@@ -95,8 +104,9 @@ Policy (ghostd, typing):
 4. **Assemble**: the model returns the remaining letters of the unfinished word, then next words. Glue + spell check (predictd's
    `spell` op), re-space when the model dropped the space after a finished word, drop a word cut by the token cap, stop at the end of
    the first sentence, cap at `words` (5).
-5. **Applications** (`pred try`, pi, Claude Code): request on every keystroke, follow the ghost when the typed char matches it;
-   `pred try` also remembers answers by exact text and prefetches the continuation of a shown ghost.
+5. **Applications** (`pred try`, Homeword, pi, Claude Code): request on every keystroke, follow the ghost when the typed char
+   matches it; `pred try` and Homeword also remember answers by exact text (in-memory LRU cache) and prefetch the continuation of a
+   shown ghost.
 
 ## Facts about the model that drive the design (measured on Apple M4 Pro, macOS 27.2)
 
@@ -223,8 +233,8 @@ cursor). Test Claude Code with a throwaway `CLAUDE_CONFIG_DIR` holding the keybi
 - `python3` may be a wrapper on some machines; any Python 3.9+ works.
 - Mac app: no SwiftUI `@State` (a macro on macOS 27 SDKs; its plugin ships with Xcode only, and `app/build.sh` uses the command line
   tools): keep view state in `ObservableObject`s. Check UI with `--args -show <tab>` / `-demoProofread file` / `-infoTip <text
-  prefix>` (opens that ⓘ popover) / `-promptsSuite 1` (opens the built-in test cases) and a window screenshot (`screencapture -l
-  <window id>`), never a full-screen one.
+  prefix>` (opens that ⓘ popover) / `-promptsSuite 1` (opens the built-in test cases) / `-showOnboarding 1` / `-showDiagnostics 1` /
+  `-demoPalette 1` and a window screenshot (`screencapture -l <window id>`), never a full-screen one.
 - Importing `bench/run.py` used to start a benchmark; it now has a `__main__` guard. Keep scripts importable.
 
 ## Open questions and future work

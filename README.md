@@ -9,9 +9,11 @@ Mac. Your words never leave home.
 ## What it provides
 
 - **The Homeword Mac app**: a menu bar app. While you type in any app, a pop-up shows the next words (about a quarter of a second,
-  in a writing style that follows the app: chat, email, work documents, ...); Tab inserts a word. Select text and press ⌃⌥P to
-  proofread it or ⌃⌥R to rewrite it. Suggestions follow the language you type in (the 16 languages of Apple's model: list the
-  ones you write in), and the app itself speaks them too. Every prompt is editable, with a built-in benchmark.
+  in a writing style that follows the app or website: chat, email, work documents, ...); Tab inserts a word and → takes the whole
+  suggestion (both configurable). Select text and press ⌃⌥P to proofread, ⌃⌥R to rewrite, or ⌃⌥Space for the writing actions
+  palette (Proofread, Rewrite, Shorter, Formal, Friendly). Suggestions follow the language you type in (the 16 languages of Apple's
+  model: list the ones you write in), and the app itself speaks them too. Every prompt is editable, with a live test playground and
+  a built-in benchmark.
   [More](#the-homeword-mac-app)
   <br/><img src="docs/gifs/mail.gif" width="600" alt="Next-word suggestions while typing an email in Mail: a pop-up under the cursor, Tab inserts the word">
 - **The engine**: runs the model on your Mac and turns its answers into suggestions (the rest of the unfinished word plus up to five
@@ -37,7 +39,8 @@ Three layers, keeping **mechanism and policy apart**:
   **OpenAI chat API**, so agent harnesses can use the on-device model directly.
 - **ghostd**: the policies (Swift, `ghost/`), served over local HTTP. Typing prediction owns the prompts and examples (one per
   writing style), the context trimming and the rules that turn the model's answer into a ghost (word glue, spelling, one sentence,
-  up to five words by default). Proofreading fixes or rewrites a selected text. ghostd starts predictd when it needs it; together
+  up to five words by default). Proofreading fixes, rewrites, shortens or adjusts the tone of a selected text (`fix`, `rewrite`,
+  `concise`, `formal`, `friendly`), streaming progress paragraph by paragraph. ghostd starts predictd when it needs it; together
   they are the engine, inside the app in a release.
 - **Applications**: the Homeword Mac app, `pred try`, and the pi and Claude Code integrations. They only draw: they ask ghostd and
   start it when no ghostd answers. Other policies (summarise, commit messages, triage) can share the same predictd.
@@ -116,11 +119,16 @@ extension and Homeword start it themselves. Both exit after 30 idle minutes.
 ### The Homeword Mac app
 
 A menu bar Mac app (prototype); your words never leave home. While you type in any app, a pop-up below the text cursor shows the
-next words in a writing style that follows the app (Chat in Slack, Email in Mail or Gmail, Work documents in Pages or Google Docs,
-...); Tab inserts the next word, Esc dismisses. Select text and press ⌃⌥P to fix typos and grammar, or ⌃⌥R to rewrite it, keeping
-its meaning; Return replaces the selection. Settings has a writing style per app, every prompt editable with a built-in benchmark
-and version history, configurable shortcuts, engine controls and the OpenAI-compatible API's address. It logs latency and acceptance
-statistics (no text). Needs the Accessibility permission.
+next words in a writing style that follows the app or website (Chat in Slack, Email in Mail or Gmail, Work documents in Pages or
+Google Docs, ...); Tab inserts the next word, → accepts the full suggestion (both configurable), and Esc dismisses. An in-memory
+cache and delayed continuation prefetch keep repeated and follow-up suggestions fast. Select text and press ⌃⌥P to fix typos and
+grammar, ⌃⌥R to rewrite it, or ⌃⌥Space to open the writing actions palette (Proofread, Rewrite, Shorter, Formal, Friendly). Results
+stream paragraph by paragraph; you can switch modes in the panel, click individual changes in the diff to revert or re-apply them,
+or edit the result directly before replacing (Return, or ⌘Return in the editable view). From the menu bar you can override the
+active app's style, pause suggestions for 15 minutes or an hour, or open the Welcome Guide and Diagnostics window. Settings has
+Launch at Login, writing styles per app and per website, every prompt editable with a live test playground, built-in benchmark and
+version history, configurable shortcuts, statistics with timeframe filters, and engine controls with the active model variant and
+ready-to-copy OpenAI API snippets. It logs latency and acceptance statistics (no text). Needs the Accessibility permission.
 
 [Install it](#install-the-mac-app) from the releases, or build it from source (it then runs the engine from the repo):
 
