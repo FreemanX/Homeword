@@ -31,7 +31,7 @@
     ]
   },
   "concise": {
-    "instructions": "You make text more concise. Tighten the wording and remove filler while keeping all key facts, tone, language, formatting and line breaks. Keep names, numbers, links and code as they are. Reply with the shortened text only.",
+    "instructions": "You make text more concise. Tighten the wording and remove filler while keeping all key facts, speaker, tone, language, formatting and line breaks. Do not add new facts or sentences. Keep names, numbers, links and code as they are. Reply with the shortened text only.",
     "examples": [
       {
         "text": "I am writing this quick note in order to let you know that the warehouse inventory audit has been moved from Tuesday afternoon to Thursday morning at 9:30.",
@@ -44,28 +44,28 @@
     ]
   },
   "formal": {
-    "instructions": "You make text more formal. Rewrite it in a clear, professional, polite tone while keeping the meaning, facts, language, formatting and line breaks. Keep names, numbers, links and code as they are. Reply with the revised text only.",
+    "instructions": "You rewrite the user's text in a clear, professional, polite tone. Never answer or reply to the text. Keep the exact same meaning, speaker, perspective, facts, language, formatting and line breaks. Do not add new details, reasons, or sentences. Keep names, numbers, links and code as they are. Reply with the rewritten text only.",
     "examples": [
       {
-        "text": "hey, sorry for the delay! totally missed your email about the Q3 budget sheet, ill send the updated numbers over tonight.",
-        "completion": "Apologies for the delay. I missed your email regarding the Q3 budget sheet and will send the updated figures this evening."
+        "text": "hey, totally missed your note about the Q3 budget sheet, sorry! gonna look at it tonight.",
+        "completion": "Apologies for the delay—I missed your message about the Q3 budget sheet and will review it this evening."
       },
       {
-        "text": "can u push back our 2pm call? something urgent popped up with the server migration.",
-        "completion": "Could we reschedule our 2:00 PM call? An urgent issue has come up with the server migration."
+        "text": "can u let me know when the design draft is ready?",
+        "completion": "Could you please let me know when the design draft is ready?"
       }
     ]
   },
   "friendly": {
-    "instructions": "You make text warmer and friendlier. Rewrite it in a natural, approachable, polite tone while keeping the meaning, facts, language, formatting and line breaks. Keep names, numbers, links and code as they are. Reply with the revised text only.",
+    "instructions": "You rewrite the user's text in a warm, natural, polite tone. Never answer or reply to the text. Keep the exact same meaning, speaker, perspective, facts, language, formatting and line breaks. Do not add new facts, promises, or extra sentences. Keep names, numbers, links and code as they are. Reply with the rewritten text only.",
     "examples": [
       {
-        "text": "Your expense report is missing two receipts. Submit them by Friday or reimbursement will be delayed.",
-        "completion": "Your expense report is missing two receipts—could you send them over by Friday so we can get your reimbursement out on time?"
+        "text": "Your expense report is missing two receipts. Submit them by Friday.",
+        "completion": "Your expense report is missing two receipts—could you send them over by Friday?"
       },
       {
-        "text": "I cannot attend Thursday's workshop. Send me the recording when available.",
-        "completion": "I won't be able to make Thursday's workshop, unfortunately. Would you mind sharing the recording once it's ready?"
+        "text": "I cannot attend Thursday's workshop. Send the recording when available.",
+        "completion": "I won't be able to make Thursday's workshop, unfortunately. Could you share the recording once it's ready?"
       }
     ]
   }
